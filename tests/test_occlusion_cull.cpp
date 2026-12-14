@@ -81,3 +81,93 @@ TEST_CASE("occlusion_cull: a tile is windowed out only when every row is covered
     // off-screen x is clipped anyway
     CHECK(occl_tile_windowed_out(eq1, 8, 16, -16, -8, w, 2));
 }
+
+TEST_CASE("occlusion_cull: the whole-number hidden test agrees with the float one") {
+    const float shifts[] = { 0.0f, 3.0f, -3.0f, 7.0f, -12.0f, 2.25f, -5.75f, 0.5f };
+    const int n = (int)(sizeof(shifts) / sizeof(shifts[0]));
+    int hiddenSeen = 0;
+    for (int w = 256; w <= 512; w += 256)
+    for (int c0 = 0; c0 < n; c0++) for (int c1 = 0; c1 < n; c1 += 3)
+    for (int v0 = 0; v0 < n; v0++) for (int v1 = 0; v1 < n; v1 += 2) {
+        float L, R; occl_cover_span(shifts[c0], shifts[c1], w, &L, &R);
+        int x0Min, x1Max; occl_hidden_bounds(shifts[v0], shifts[v1], L, R, &x0Min, &x1Max);
+        for (int x0 = -40; x0 < w + 40; x0 += 3) {
+            const int x1 = x0 + (w == 512 ? 16 : 8);
+            for (int plane = 1; plane <= 3; plane++) {
+                const bool ref = occl_tile_hidden(x0, x1, plane, 2, shifts[v0], shifts[v1], L, R);
+                CHECK(occl_tile_hidden_int(x0, x1, plane, 2, x0Min, x1Max) == ref);
+                if (ref) hiddenSeen++;
+            }
+        }
+    }
+    CHECK(hiddenSeen > 1000);
+}
+
+TEST_CASE("occlusion_cull: floor and ceil of a shift") {
+    CHECK(occl_floor_int(2.0f) == 2);   CHECK(occl_ceil_int(2.0f) == 2);
+    CHECK(occl_floor_int(2.25f) == 2);  CHECK(occl_ceil_int(2.25f) == 3);
+    CHECK(occl_floor_int(-2.25f) == -3); CHECK(occl_ceil_int(-2.25f) == -2);
+    CHECK(occl_floor_int(-3.0f) == -3); CHECK(occl_ceil_int(-3.0f) == -3);
+    CHECK(occl_floor_int(4096.0f) == 4096);
+}
+
+TEST_CASE("occlusion_cull: the window map holds the spans where the test passes") {
+    const unsigned eq1 = 1u | (2u << 4) | (0x20u << 16) | (0x20u << 24);   // show inside window 1
+    const unsigned ne1 = 1u | (3u << 4) | (0x20u << 16) | (0x20u << 24);   // show outside window 1
+    const OcclWindow w[2] = { { 0, 119, 64, 191, 300, 0 }, { 120, 223, 0, 255, 300, 0 } };
+    OcclWindowMap m;
+    occl_window_map_build(&m, eq1, w, 2);
+    CHECK(m.spans[0] == 1); CHECK(m.spanA[0][0] == 64); CHECK(m.spanB[0][0] == 192);
+    CHECK(m.spans[1] == 1); CHECK(m.spanA[1][0] == 0);  CHECK(m.spanB[1][0] == 256);
+    CHECK(m.rowSec[0] == 0); CHECK(m.rowSec[119] == 0); CHECK(m.rowSec[120] == 1); CHECK(m.rowSec[223] == 1);
+    CHECK(m.rowSec[224] == OCCL_NO_SECTION);
+    occl_window_map_build(&m, ne1, w, 2);
+    CHECK(m.spans[0] == 2);    // left of the window and right of it
+    CHECK(m.spanA[0][0] == 0); CHECK(m.spanB[0][0] == 64);
+    CHECK(m.spanA[0][1] == 192); CHECK(m.spanB[0][1] == 256);
+    CHECK(m.spans[1] == 0);    // the window is the whole row: nothing outside
+    // the cases of the walk above, through the map
+    occl_window_map_build(&m, eq1, w, 2);
+    CHECK(occl_window_map_out(&m, 8, 16, 0, 8));
+    CHECK_FALSE(occl_window_map_out(&m, 8, 16, 60, 68));
+    CHECK_FALSE(occl_window_map_out(&m, 116, 124, 0, 8));
+    CHECK(occl_window_map_out(&m, 112, 120, 200, 208));
+    CHECK_FALSE(occl_window_map_out(&m, 220, 228, 0, 8));
+    CHECK(occl_window_map_out(&m, 8, 16, -16, -8));
+    occl_window_map_build(&m, eq1, w, 0);
+    CHECK_FALSE(occl_window_map_out(&m, 8, 16, 0, 8));
+}
+
+TEST_CASE("occlusion_cull: the window map answers as the walk does, whatever the sections") {
+    unsigned seed = 12345u;
+    auto rnd = [&](int n) { seed = seed * 1664525u + 1013904223u; return (int)((seed >> 8) % (unsigned)n); };
+    int outSeen = 0, keptSeen = 0;
+    for (int round = 0; round < 300; round++) {
+        // sections in ascending rows, some with a gap before them, edges anywhere (empty and off-screen too)
+        OcclWindow w[OCCL_WINDOW_MAX];
+        const int want_n = 1 + rnd(round % 3 == 0 ? OCCL_WINDOW_MAX : 6);
+        int n = 0;
+        int y = rnd(4) == 0 ? rnd(20) : 0;
+        for (int i = 0; i < want_n && y < 240; i++, n++) {   // rows of the screen only
+            if (rnd(8) == 0) y += 1 + rnd(6);
+            w[i].startY = y; y += rnd(round % 3 == 0 ? 4 : 60); if (y > 239) y = 239; w[i].endY = y; y++;
+            w[i].w1L = rnd(300) - 20; w[i].w1R = rnd(300) - 20;
+            w[i].w2L = rnd(300) - 20; w[i].w2R = rnd(300) - 20;
+        }
+        const unsigned masks[4] = { 0x20u, 0x40u, 0x80u, 0x60u };
+        const unsigned mask = masks[rnd(4)];
+        const unsigned ref = rnd(2) ? mask : (rnd(2) ? 0u : (mask & 0x20u));
+        const unsigned st = 1u | ((unsigned)(2 + rnd(2)) << 4) | (ref << 16) | (mask << 24);
+        OcclWindowMap m;
+        occl_window_map_build(&m, st, w, n);
+        for (int t = 0; t < 400; t++) {
+            const int row0 = rnd(256), row1 = row0 + (rnd(10) == 0 ? 0 : 1 + rnd(64));
+            const int xa = rnd(320) - 40, xb = xa + rnd(70) - 2;
+            const bool want = occl_tile_windowed_out(st, row0, row1, xa, xb, w, n);
+            CHECK(occl_window_map_out(&m, row0, row1, xa, xb) == want);
+            if (want) outSeen++; else keptSeen++;
+        }
+    }
+    CHECK(outSeen > 2000);
+    CHECK(keptSeen > 2000);
+}

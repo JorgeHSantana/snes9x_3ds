@@ -354,6 +354,26 @@ void gpu3dsDrawTiledLayerSingleSection(SLayer *layer, SLayerSection *section) {
     gpu3dsDraw(&GPU3DS.vertices[section->vboId], NULL, section->count, section->from);
 }
 
+// The window cull's map (occlusion_cull.h) for a stencil state: built once
+// for the frame's window sections and kept while they stand, since a layer
+// is walked in up to six passes a frame with the same state. Four states
+// at a time; a fifth takes the place of the oldest.
+static const OcclWindowMap *occlWindowMapFor(unsigned st)
+{
+    static OcclWindowMap maps[4];
+    static unsigned int gens[4];
+    static bool used[4];
+    static int next = 0;
+    for (int k = 0; k < 4; k++)
+        if (used[k] && gens[k] == GPU3DSExt.winSecGen && maps[k].st == st) return &maps[k];
+    const int at = next;
+    next = (next + 1) & 3;
+    occl_window_map_build(&maps[at], st, GPU3DSExt.winSec, GPU3DSExt.winSecCount);
+    gens[at] = GPU3DSExt.winSecGen;
+    used[at] = true;
+    return &maps[at];
+}
+
 // obj, bg0-bg3
 // allowCull false: the caller could not give this pass a private index
 // range, so the list written must be the same in every pass (ibo_cursor.h)
@@ -426,24 +446,30 @@ void gpu3dsDrawTiledLayer(SLayer *layer, u16 *indices, int from, int to, bool al
             const float sv0 = GPU3DS.stereoParallax, sv1 = GPU3DS.stereoParallaxP1;   // this layer's shifts, set by the caller
             const float svMin = sv0 < sv1 ? sv0 : sv1, svMax = sv0 > sv1 ? sv0 : sv1;
             const int hiShift = GPU3DSExt.render2x.enabled ? 1 : 0;
-            const unsigned st = (unsigned)section->state.stencilTest;
+            // everything that is the same for every tile is worked out here:
+            // the loop compares whole numbers (1.4 us a tile on the console
+            // before, with the float compares, floorf/ceilf and a walk of the
+            // window sections from the first for each tile)
+            int x0Min = 0, x1Max = 0;
+            if (covered) occl_hidden_bounds(sv0, sv1, coverL, coverR, &x0Min, &x1Max);
+            const int shiftLo = occl_floor_int(svMin), shiftHi = occl_ceil_int(svMax);
+            const OcclWindowMap *wmap = windowed ? occlWindowMapFor((unsigned)section->state.stencilTest) : NULL;
+            const STileVertex *a = &v[sFrom];
             int n = 0;
-            for (int i = 0; i + 1 < sCount; i += 2) {
-                const STileVertex *a = &v[sFrom + i];
-                bool hidden = covered && occl_tile_hidden(a[0].Position.x, a[1].Position.x, occl_vertex_plane(a[0].Position.y), cPlaneMin, sv0, sv1, coverL, coverR);
+            for (int i = 0; i + 1 < sCount; i += 2, a += 2) {
+                const int x0 = a[0].Position.x, x1 = a[1].Position.x, y0 = a[0].Position.y;
+                bool hidden = covered && occl_tile_hidden_int(x0, x1, occl_vertex_plane(y0), cPlaneMin, x0Min, x1Max);
                 if (!hidden && windowed) {
                     // the tile's screen rows and its shifted x span in SNES pixels, 1 px wider each side
-                    const int row0 = a[0].Position.y & 0xFF, row1 = row0 + (a[1].Position.y - a[0].Position.y);
-                    const int xa = ((int)floorf((float)a[0].Position.x + svMin) >> hiShift) - 1;
-                    const int xb = ((int)ceilf((float)a[1].Position.x + svMax) >> hiShift) + 1;
-                    hidden = occl_tile_windowed_out(st, row0, row1, xa, xb, GPU3DSExt.winSec, GPU3DSExt.winSecCount);
+                    const int row0 = y0 & 0xFF, row1 = row0 + (a[1].Position.y - y0);
+                    const int xa = ((x0 + shiftLo) >> hiShift) - 1;
+                    const int xb = ((x1 + shiftHi) >> hiShift) + 1;
+                    hidden = occl_window_map_out(wmap, row0, row1, xa, xb);
                 }
-                if (hidden) {
-                    GPU3DSExt.culledTiles++;
-                    continue;
-                }
+                if (hidden) continue;
                 dst[n] = sFrom + i; dst[n + 1] = sFrom + i + 1; n += 2;
             }
+            GPU3DSExt.culledTiles += (u32)((sCount / 2) - n / 2);
             batchCount += (u16)n;
             if (prof) eye_profile_walked(&GPU3DSExt.eyeProf, sCount / 2, 0);
             if (GPU3DSExt.probeDumpDraws)

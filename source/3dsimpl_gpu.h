@@ -250,6 +250,7 @@ typedef struct
     u32             culledTiles, culledTilesLast, culledTilesWin;
     OcclWindow      winSec[64];      // the window sections drawn into the stencil this frame (window cull)
     int             winSecCount;     // ...how many, -1 when more than fit (no window cull then)
+    unsigned int    winSecGen;       // ...and a count that moves each time they are recorded again (the window maps' key)
       // BG tiles the occlusion cull skipped this / last frame (every pass, both eyes)
     u64             drawTicks;       // ...submitting the eyes' layer passes (gpu3dsDrawSnesScreen, both eyes)
     u64             drawRightTicks;  // ...of which the right eye's pass (perf line drawR=)

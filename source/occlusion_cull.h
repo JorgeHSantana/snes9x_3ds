@@ -48,6 +48,30 @@ static inline bool occl_tile_hidden(int x0, int x1, int plane, int cPlaneMin, fl
     return (float)x0 + svMin >= L + 1.0f && (float)x1 + svMax <= R - 1.0f;
 }
 
+// The same test with the shifts taken out of the loop: for whole x0 and x1
+// the two float compares above are x0 >= *x0Min and x1 <= *x1Max. The tile
+// loop runs for every tile of a covered section in every pass of both eyes
+// (console, 2026-11-16: 1.4 us a tile in Old 3DS mode), so it compares
+// whole numbers only.
+static inline void occl_hidden_bounds(float sv0, float sv1, float L, float R, int *x0Min, int *x1Max)
+{
+    const float svMin = sv0 < sv1 ? sv0 : sv1, svMax = sv0 > sv1 ? sv0 : sv1;
+    const float lo = L + 1.0f - svMin, hi = R - 1.0f - svMax;
+    int a = (int)lo; if ((float)a < lo) a++;      // ceil
+    int b = (int)hi; if ((float)b > hi) b--;      // floor
+    *x0Min = a; *x1Max = b;
+}
+
+static inline bool occl_tile_hidden_int(int x0, int x1, int plane, int cPlaneMin, int x0Min, int x1Max)
+{
+    return plane < cPlaneMin && x0 >= x0Min && x1 <= x1Max;
+}
+
+// floor and ceil of a shift, for the window cull's x span: with a whole x,
+// floor(x + s) is x + floor(s) and ceil(x + s) is x + ceil(s)
+static inline int occl_floor_int(float v) { int i = (int)v; return (float)i > v ? i - 1 : i; }
+static inline int occl_ceil_int(float v)  { int i = (int)v; return (float)i < v ? i + 1 : i; }
+
 
 // ---- window cull -------------------------------------------------------
 // The SNES windows reach the GPU as a stencil (gfxhw S9xCommitWindowLRSection
@@ -122,6 +146,79 @@ static inline bool occl_tile_windowed_out(unsigned st, int row0, int row1, int x
         if (next >= row1) return true;
     }
     return false;
+}
+
+// ---- the window cull, one frame's sections prepared for one stencil state
+//
+// occl_tile_windowed_out walks the sections from the first for every tile
+// and tries five edges in each. The sections and the stencil state are the
+// same for every tile of a pass, so the map holds, per section, the x
+// spans where the test passes (three at most: the mask changes at four
+// edges) and, per screen row, the section that covers it. A tile then
+// reads its first row's section and compares spans. Same answer as
+// occl_tile_windowed_out for sections in ascending rows, as committed.
+
+#define OCCL_WINDOW_MAX 64
+#define OCCL_NO_SECTION 0xFF
+
+typedef struct {
+    unsigned       st;                          // the stencil state the spans answer for
+    int            n;
+    unsigned char  rowSec[256];                 // the section covering each row, OCCL_NO_SECTION for none
+    short          nextRow[OCCL_WINDOW_MAX];    // the row after the section's last
+    unsigned char  spans[OCCL_WINDOW_MAX];      // how many passing spans, 0..3
+    short          spanA[OCCL_WINDOW_MAX][3];   // [a, b) inside 0..256
+    short          spanB[OCCL_WINDOW_MAX][3];
+} OcclWindowMap;
+
+static inline int occl_clamp_x(int x) { return x < 0 ? 0 : (x > 256 ? 256 : x); }
+
+static inline void occl_window_map_build(OcclWindowMap *m, unsigned st, const OcclWindow *w, int n)
+{
+    if (n > OCCL_WINDOW_MAX) n = OCCL_WINDOW_MAX;
+    if (n < 0) n = 0;
+    m->st = st;
+    m->n = n;
+    for (int r = 0; r < 256; r++) m->rowSec[r] = OCCL_NO_SECTION;
+    for (int i = 0; i < n; i++) {
+        // the pieces of constant mask: between the four edges, in order
+        int e[6] = { 0, occl_clamp_x(w[i].w1L), occl_clamp_x(w[i].w1R + 1), occl_clamp_x(w[i].w2L), occl_clamp_x(w[i].w2R + 1), 256 };
+        for (int a = 2; a < 5; a++) {
+            const int v = e[a]; int b = a - 1;
+            while (b >= 1 && e[b] > v) { e[b + 1] = e[b]; b--; }
+            e[b + 1] = v;
+        }
+        int count = 0;
+        for (int k = 0; k < 5; k++) {
+            const int a = e[k], b = e[k + 1];
+            if (b <= a) continue;
+            if (!occl_stencil_pass(st, occl_window_mask(a, w[i].w1L, w[i].w1R, w[i].w2L, w[i].w2R))) continue;
+            if (count > 0 && m->spanB[i][count - 1] == a) m->spanB[i][count - 1] = (short)b;   // joins the span before
+            else { m->spanA[i][count] = (short)a; m->spanB[i][count] = (short)b; count++; }
+        }
+        m->spans[i] = (unsigned char)count;
+        m->nextRow[i] = (short)(w[i].endY + 1);
+        int r0 = w[i].startY < 0 ? 0 : w[i].startY, r1 = w[i].endY > 255 ? 255 : w[i].endY;
+        for (int r = r0; r <= r1; r++)
+            if (m->rowSec[r] == OCCL_NO_SECTION) m->rowSec[r] = (unsigned char)i;
+    }
+}
+
+// a tile covering rows [row0, row1) and x [xa, xb): windowed out?
+static inline bool occl_window_map_out(const OcclWindowMap *m, int row0, int row1, int xa, int xb)
+{
+    if (row1 <= row0) return false;
+    if (xb <= xa) xb = xa = -1;   // an empty x span meets no pixel
+    int next = row0;
+    for (;;) {
+        if ((unsigned)next > 255u) return false;
+        const int i = m->rowSec[next];
+        if (i == OCCL_NO_SECTION) return false;
+        for (int k = 0; k < m->spans[i]; k++)
+            if (xa < m->spanB[i][k] && xb > m->spanA[i][k]) return false;
+        next = m->nextRow[i];
+        if (next >= row1) return true;
+    }
 }
 
 #endif

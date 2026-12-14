@@ -3860,6 +3860,7 @@ void S9xCommitBrightnessSection(VerticalSections *verticalSections)
 void S9xCommitWindowLRSection(VerticalSections *verticalSections)
 {
 	GPU3DSExt.winSecCount = 0;   // the window cull (occlusion_cull.h) sees only what is drawn below
+	GPU3DSExt.winSecGen++;
 	if (!verticalSections->Count) 
 		return;
 
