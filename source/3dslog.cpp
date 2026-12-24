@@ -91,9 +91,12 @@ void log3dsInitialize()
             got = fread(tail, 1, sizeof(tail), f);
             fclose(f);
         }
-        if (exists && !log_closed_cleanly(tail, got)) {
+        if (exists && got > 0) {
+            // a session that closed normally may still have frozen and come
+            // back: its log is kept as well, apart, one boot long
             char kept[PATH_MAX];
-            log3dsUncleanPath(kept, sizeof(kept));
+            if (log_closed_cleanly(tail, got)) log3dsPreviousPath(kept, sizeof(kept));
+            else log3dsUncleanPath(kept, sizeof(kept));
             remove(kept);
             rename(path, kept);
         }
@@ -153,6 +156,11 @@ void log3dsWrite(const char* format, ...)
 void log3dsUncleanPath(char *out, unsigned int size)
 {
     snprintf(out, size, "%s/debug_%s_unclean.log", settings3DS.RootDir, settings3dsGetAppVersion("v"));
+}
+
+void log3dsPreviousPath(char *out, unsigned int size)
+{
+    snprintf(out, size, "%s/debug_%s_previous.log", settings3DS.RootDir, settings3dsGetAppVersion("v"));
 }
 
 void log3dsMark(const char *what)

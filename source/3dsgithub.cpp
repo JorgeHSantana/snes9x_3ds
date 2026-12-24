@@ -103,6 +103,43 @@ static void replyUrl(const char* reply, char* out, size_t outSize)
     memcpy(out, k, n); out[n] = '\0';
 }
 
+// log_blackbox.h: the lines around the stall reports found in the first
+// `limit` bytes of a log file (the whole file when negative), appended to
+// `out` under `title`. Returns the bytes appended, 0 with no report there.
+static size_t appendStallExcerpts(const char* path, long limit, const char* title, char* scratch, size_t scratchCap, char* out, size_t room)
+{
+    FILE* f = fopen(path, "rb");
+    if (f == NULL) return 0;
+    fseek(f, 0, SEEK_END); const long size = ftell(f); fseek(f, 0, SEEK_SET);
+    if (limit < 0 || limit > size) limit = size;
+    LogStallScan scan;
+    log_stall_scan_reset(&scan);
+    for (long done = 0; done < limit; ) {
+        const size_t want = (size_t)(limit - done) < scratchCap ? (size_t)(limit - done) : scratchCap;
+        const size_t got = fread(scratch, 1, want, f);
+        if (got == 0) break;
+        log_stall_scan_feed(&scan, scratch, got);
+        done += (long)got;
+    }
+    LogSpan spans[LOG_STALL_KEEP];
+    const int n = log_stall_windows(scan.offs, scan.count, limit, LOG_STALL_BEFORE, LOG_STALL_AFTER, spans);
+    size_t put = 0;
+    for (int i = 0; i < n; i++) {
+        size_t len = (size_t)(spans[i].to - spans[i].from);
+        if (len > scratchCap) len = scratchCap;
+        if (put + len + 200 > room) break;
+        fseek(f, spans[i].from, SEEK_SET);
+        const size_t got = fread(scratch, 1, len, f);
+        size_t off = 0, keep = 0;
+        log_span_whole_lines(scratch, got, spans[i].from > 0, spans[i].to < size, &off, &keep);
+        put += (size_t)snprintf(out + put, room - put, "==== %s: around a stall (bytes %ld to %ld of %ld) ====\n", title, spans[i].from, spans[i].to, size);
+        memcpy(out + put, scratch + off, keep);
+        put += keep;
+    }
+    fclose(f);
+    return put;
+}
+
 const char* github3dsSend(bool crashDump, char* out, size_t outSize)
 {
     out[0] = '\0';
@@ -127,6 +164,7 @@ const char* github3dsSend(bool crashDump, char* out, size_t outSize)
     size_t payloadLen = 0;
     bool sentUnclean = false;
     bool sentStall = false;
+    bool sentPrevious = false;
 
     if (crashDump) {
         if (!newestDump(path, sizeof(path), name, sizeof(name))) { err = "no crash dump in luma/dumps/arm11"; goto done; }
@@ -172,10 +210,37 @@ const char* github3dsSend(bool crashDump, char* out, size_t outSize)
                 pre += (size_t)snprintf(payload + pre, payloadCap - pre, "==== earlier session that never closed its log (last %u of %u bytes) ====\n", (unsigned)pwant, (unsigned)psize);
                 pre += fread(payload + pre, 1, pwant, pf);
                 fclose(pf);
-                pre += (size_t)snprintf(payload + pre, payloadCap - pre, "\n==== this session ====\n");
+                pre += (size_t)snprintf(payload + pre, payloadCap - pre, "\n");
                 sentUnclean = true;
             }
         }
+        // a session that froze and came back closes its log normally: the
+        // lines around its stall reports, from the session before this one
+        // and from the part of this one that the tail below does not reach
+        // (log_blackbox.h). The tail keeps at least TAIL_FLOOR bytes.
+        {
+            const size_t TAIL_FLOOR = 24000;
+            const size_t reserve = LOG_STALL_KEEP * (size_t)(LOG_STALL_BEFORE + LOG_STALL_AFTER + 200);
+            char kept[PATH_MAX];
+            log3dsPreviousPath(kept, sizeof(kept));
+            if (pre + TAIL_FLOOR < GITHUB_LOG_TAIL_MAX) {
+                const size_t add = appendStallExcerpts(kept, -1, "earlier session, closed normally", raw, rawCap - 1, payload + pre, GITHUB_LOG_TAIL_MAX - TAIL_FLOOR - pre);
+                pre += add;
+                sentPrevious = add > 0;
+            }
+            FILE* cf = fopen(path, "rb");
+            if (cf != NULL) {
+                fseek(cf, 0, SEEK_END); const long csize = ftell(cf);
+                fclose(cf);
+                if (pre + TAIL_FLOOR + reserve < GITHUB_LOG_TAIL_MAX) {
+                    // what the tail will cover at the least, once the excerpts took their room
+                    const long covered = (long)(GITHUB_LOG_TAIL_MAX - pre - reserve);
+                    if (csize > covered)
+                        pre += appendStallExcerpts(path, csize - covered, "this session, earlier", raw, rawCap - 1, payload + pre, reserve);
+                }
+            }
+        }
+        if (pre > 0) pre += (size_t)snprintf(payload + pre, payloadCap - pre, "==== this session ====\n");
         FILE* f = fopen(path, "rb");
         if (f == NULL) { err = "no session log (enable logging first)"; goto done; }
         fseek(f, 0, SEEK_END); long size = ftell(f);
@@ -204,6 +269,7 @@ const char* github3dsSend(bool crashDump, char* out, size_t outSize)
             replyUrl(reply, out, outSize);
             if (sentUnclean) { char kept[PATH_MAX]; log3dsUncleanPath(kept, sizeof(kept)); remove(kept); }
             if (sentStall) { char spath[PATH_MAX]; stall3dsPath(spath, sizeof(spath)); remove(spath); }   // delivered
+            if (sentPrevious) { char prev[PATH_MAX]; log3dsPreviousPath(prev, sizeof(prev)); remove(prev); }
         }
         else if (status < 0) { snprintf(out, outSize, "%s", update3dsNetLastError()); err = "request failed"; }
         else { snprintf(out, outSize, "http %d", status); err = status == 401 || status == 403 ? "token refused (check github.env)" : status == 404 ? "issue not found (check the URL)" : "GitHub refused the comment"; }
