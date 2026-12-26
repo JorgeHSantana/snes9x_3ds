@@ -10,6 +10,7 @@ Notable changes to this project will be documented in this file.
 ### Diagnostics
 
 - `[perf][core]` lines in the log: where the SNES core spends a frame. One frame in 31 is timed part by part, frames that were drawn and frames whose draw was skipped apart: the 65816's opcode loop (`cpu=`), the line event (`line=`), the sound processor (`apu=`), HDMA, DMA and the tile building (`ppu=`, with the sub screen and the main screen apart). Each part is counted without what it calls of the others. `reads=` and `tickread=` give what the measurement itself costs in a sampled frame. Nothing is sampled while the log is off.
+- Send Log no longer drops the start of a long session. One comment holds 60 KB; a log longer than that now goes in up to four earlier comments, oldest first, each ending on a whole line and labelled with its byte range, and the tail comment last as before.
 - Two test modes in the 3DS Mode picker (New 3DS only): `Test: 268 MHz + L2` and `Test: 804 MHz, no L2`. Old and New move the clock and the L2 cache together; the test modes move one each, so a console log can tell how much of the Old-mode cost is the clock and how much is the missing cache. The log header names the mode, and the session log has a `[cpu]` line at boot and at each change. If the system service that sets the two apart is not available, the picker falls back to Old or New and says so in the log.
 
 ## Stable v2.7.2 (2026-12-26)

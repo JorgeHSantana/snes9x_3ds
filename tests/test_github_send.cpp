@@ -72,3 +72,22 @@ TEST_CASE("github report: a payload past GitHub's limit or past the buffer is re
     CHECK(github_comment_json(h, payload, 1000, body, 500) == 0);
     CHECK(github_comment_json(h, payload, 1000, body, sizeof(body)) > 0);
 }
+
+TEST_CASE("github report: the earlier parts of a long log reach back three parts, or to the start of the file") {
+    CHECK(github_log_earlier_begin(0) == 0);
+    CHECK(github_log_earlier_begin(32000) == 0);             // the session of 2026-12-26: one earlier part
+    const size_t reach = 3 * (GITHUB_LOG_PART_MAX - GITHUB_LOG_LINE_MAX);
+    CHECK(github_log_earlier_begin(reach) == 0);
+    CHECK(github_log_earlier_begin(reach + 1) == 1);
+    CHECK(github_log_earlier_begin(500000) == 500000 - reach);
+}
+
+TEST_CASE("github report: a part ends on a line while more follows, and takes everything at the end") {
+    const char* text = "line one\nline two\nline thr";
+    const size_t len = strlen(text);
+    CHECK(github_log_part_len(text, len, true) == 18);       // "line thr" opens the next part
+    CHECK(github_log_part_len(text, len, false) == len);
+    CHECK(github_log_part_len("no line end", 11, true) == 11);
+    CHECK(github_log_part_len(text, 0, true) == 0);
+}
+

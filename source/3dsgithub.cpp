@@ -141,6 +141,44 @@ static size_t appendStallExcerpts(const char* path, long limit, const char* titl
     return put;
 }
 
+// What the session log holds before the tail comment begins, in comments of
+// its own, oldest first (github_report.h). `raw` and `body` are free here;
+// a part that fails ends the walk and the tail still goes.
+static void postEarlierLogParts(const GithubEnv& env, GithubHeader h, const char* path, const char* name,
+                                size_t fileSize, size_t tailStart,
+                                char* raw, size_t rawCap, char* body, size_t bodyCap, char* reply)
+{
+    if (tailStart == 0 || rawCap < GITHUB_LOG_PART_MAX) return;
+    FILE* f = fopen(path, "rb");
+    if (f == NULL) return;
+    size_t pos = github_log_earlier_begin(tailStart);
+    bool midLine = pos > 0;
+    for (int part = 1; pos < tailStart && part <= GITHUB_LOG_EARLIER_PARTS + 1; part++) {
+        size_t want = tailStart - pos;
+        if (want > GITHUB_LOG_PART_MAX) want = GITHUB_LOG_PART_MAX;
+        fseek(f, (long)pos, SEEK_SET);
+        const size_t got = fread(raw, 1, want, f);
+        if (got == 0) break;
+        size_t off = 0;
+        if (midLine) {   // the walk began inside the file: from the first whole line
+            const char* nl = (const char*)memchr(raw, '\n', got);
+            off = nl ? (size_t)(nl - raw) + 1 : got;
+            midLine = false;
+        }
+        const size_t len = github_log_part_len(raw + off, got - off, pos + got < tailStart);
+        if (off + len == 0) break;
+        char label[NAME_MAX + 80];
+        snprintf(label, sizeof(label), "%s (earlier part %d, bytes %u to %u)", name, part, (unsigned)(pos + off), (unsigned)(pos + off + len));
+        h.fileName = label; h.fileSize = fileSize; h.sentBytes = fileSize; h.fence = "text";
+        const size_t bodyLen = github_comment_json(h, raw + off, len, body, bodyCap);
+        const int status = bodyLen ? update3dsNetPostJson(env.url, env.token, body, reply, 4096) : 0;
+        log3dsWrite("[github] log earlier part %d: %u bytes posted, http %d", part, (unsigned)bodyLen, status);
+        if (status != 201) break;
+        pos += off + len;
+    }
+    fclose(f);
+}
+
 const char* github3dsSend(bool crashDump, char* out, size_t outSize)
 {
     out[0] = '\0';
@@ -166,6 +204,7 @@ const char* github3dsSend(bool crashDump, char* out, size_t outSize)
     bool sentUnclean = false;
     bool sentStall = false;
     bool sentPrevious = false;
+    size_t logSize = 0, logTailStart = 0;   // the session log: its size, and where the tail comment begins in it
 
     if (crashDump) {
         if (!newestDump(path, sizeof(path), name, sizeof(name))) { err = "no crash dump in luma/dumps/arm11"; goto done; }
@@ -258,12 +297,15 @@ const char* github3dsSend(bool crashDump, char* out, size_t outSize)
         }
         memcpy(payload + pre, raw + off, got - off); payloadLen = pre + got - off; payload[payloadLen] = '\0';
         h.fileName = name; h.fileSize = (size_t)size; h.sentBytes = payloadLen; h.fence = "text";
+        logSize = (size_t)size; logTailStart = (size_t)size - want + off;
     }
 
     {
+        if (!update3dsNetInit()) { snprintf(out, outSize, "%s", update3dsNetLastError()); err = "network unavailable"; goto done; }
+        if (!crashDump)
+            postEarlierLogParts(env, h, path, name, logSize, logTailStart, raw, rawCap, body, bodyCap, reply);
         size_t bodyLen = github_comment_json(h, payload, payloadLen, body, bodyCap);
         if (bodyLen == 0) { err = "comment would exceed GitHub's limit"; goto done; }
-        if (!update3dsNetInit()) { snprintf(out, outSize, "%s", update3dsNetLastError()); err = "network unavailable"; goto done; }
         int status = update3dsNetPostJson(env.url, env.token, body, reply, 4096);
         log3dsWrite("[github] %s: %u bytes posted, http %d", crashDump ? "crash dump" : "log", (unsigned)bodyLen, status);
         if (status == 201) {

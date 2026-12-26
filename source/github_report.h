@@ -25,6 +25,34 @@ static inline size_t github_tail_offset(const char* data, size_t len, size_t wan
     return off;
 }
 
+// A session log longer than one comment: what comes before the tail goes in
+// comments of its own, posted first, oldest first, each ending on a line.
+// (2026-12-26: a session of three CPU modes was 92 KB, and the first mode,
+// the one the session was for, fell off the 60 KB tail.)
+#define GITHUB_LOG_PART_MAX      57000
+#define GITHUB_LOG_EARLIER_PARTS 3
+#define GITHUB_LOG_LINE_MAX      640     // BufferedLog::LINE_CAPACITY
+
+// File offset where the earlier parts begin, given where the tail comment
+// begins: far enough back for GITHUB_LOG_EARLIER_PARTS parts, each of which
+// may end a line short of full. 0 when they reach the start of the file.
+static inline size_t github_log_earlier_begin(size_t tailStart)
+{
+    const size_t reach = (size_t)GITHUB_LOG_EARLIER_PARTS * (GITHUB_LOG_PART_MAX - GITHUB_LOG_LINE_MAX);
+    return tailStart > reach ? tailStart - reach : 0;
+}
+
+// How much of a chunk read from the file makes one part: all of it when
+// nothing follows, else up to the end of its last whole line (the rest
+// opens the next part). A chunk without a line end goes whole.
+static inline size_t github_log_part_len(const char* buf, size_t got, bool more)
+{
+    if (!more) return got;
+    for (size_t i = got; i > 0; i--)
+        if (buf[i - 1] == '\n') return i;
+    return got;
+}
+
 // Standard base64 with padding. Returns the encoded length (without NUL),
 // 0 when `out` cannot hold it.
 static inline size_t github_base64(const uint8_t* in, size_t n, char* out, size_t cap)
