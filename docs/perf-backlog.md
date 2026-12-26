@@ -303,7 +303,8 @@ Imagem limpa no console. O passo 12 do probe agora DESLIGA a imagem;
 ### B8. Walk de BG por linha de tiles
 
 **Estado: feito (2026-12-26) em dois passos; o primeiro não rendeu no
-console, o segundo falta medir lá.** O walk de um BG
+console, o segundo rendeu: `ppu=` de 3,68 para 2,35 ms em modo Old.** O
+walk de um BG
 (`S9xDrawBackgroundHardwarePriority0Inline`, modos 0, 1 e 3) expandia
 `S9xDrawBGFullTileHardwareInline` dentro da função da camada inteira:
 cerca de 140 instruções por tile, a maior parte lendo e gravando na
@@ -343,9 +344,25 @@ diferentes (inferido: o tempo não mudou em modo nenhum, nem no que tem
 L2, e a conta de frequência dá 89% do `sub=` proporcional ao relógio;
 não vi o arquivo). As cenas do Azahar não tinham `BGnP1`. Com o segundo
 passo o walk novo roda também nesse caso: cena `mmx3zp-dam-fill`, `ppu=`
-de 1825 (walk antigo) para 977 us; sem preenchimento continua 818. **Falta
-medir no console**; a linha `[perf][walk]` do log diz quantos tiles foram
-por linha, quantos com preenchimento ligado e quantas fatias saíram.
+de 1825 (walk antigo) para 977 us; sem preenchimento continua 818. A
+linha `[perf][walk]` do log diz quantos tiles foram por linha, quantos
+com preenchimento ligado e quantas fatias saíram.
+
+**No console (9c27fed, mesma sessão, represa na água, quadro desenhado,
+mediana, us sem descontar a medição):** a linha `[perf][walk]` deu
+`by row=2850 (gap fill=2850 slices=0)`: a inferência estava certa.
+
+| modo | ppu 1eeecc1 | ppu 9c27fed | draws pulados de 300 |
+|---|---|---|---|
+| Old (268 MHz, sem L2) | 3681 | 2352 | 75 para 60 |
+| 268 MHz + L2 | 3394 | 1840 | 59 para 18 |
+| 804 MHz sem L2 | 1685 | 1399 | 11 para 3 |
+| New (804 MHz + L2) | 1045 (6d49c8b, descontada) | cerca de 590 | 0 |
+
+Com L2 o ganho é o do Azahar (46%); sem L2 a 268 MHz, 36%; a 804 MHz
+sem L2, 17%: ali o walk já é limitado por memória. Em modo Old o core
+médio do quadro foi de 10,96 para 10,42 ms e a carga de 96 para 95%:
+ainda pula um quinto dos draws.
 
 **Validação.** Hash idêntico ao do walk antigo em todas as janelas de
 17 cenas (as 11 de MMX3/ZP, ALttP, DBZ, SMW, Yoshi e SMK, mais boots
