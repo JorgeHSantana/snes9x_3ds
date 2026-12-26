@@ -115,3 +115,109 @@ TEST_CASE("apu_sleep_timer_will_tick: mirrors S9xIncrementAPUTimers") {
     timer[1] = 0xFF;
     CHECK(apu_sleep_timer_will_tick(7, en, timer, target));
 }
+
+// the walk of apuSleepIdle, one step at a time: the reference the shortcut must equal
+namespace {
+struct TimerModel { int32_t pos, counter; uint8_t enabled[3]; uint16_t timer[3], target[3]; };
+// one S9xIncrementAPUTimers that changes no output
+void modelStep(TimerModel& t, int32_t step)
+{
+    t.pos += step;
+    if (t.enabled[2]) t.timer[2]++;
+    if (++t.counter == 8) {
+        t.counter = 0;
+        if (t.enabled[0]) t.timer[0]++;
+        if (t.enabled[1]) t.timer[1]++;
+    }
+}
+// walks until the position reaches the CPU or a step would tick; true when it stopped on a tick
+bool modelWalk(TimerModel& t, int32_t cpuCycles, int32_t step)
+{
+    while (t.pos / 1000 < cpuCycles) {
+        if (apu_sleep_timer_will_tick(t.counter, t.enabled, t.timer, t.target)) return true;
+        modelStep(t, step);
+    }
+    return false;
+}
+bool sameTimers(const TimerModel& a, const TimerModel& b)
+{
+    return a.pos == b.pos && a.counter == b.counter &&
+           a.timer[0] == b.timer[0] && a.timer[1] == b.timer[1] && a.timer[2] == b.timer[2];
+}
+}
+
+TEST_CASE("apu_sleep_steps_due: what the walk counts, and -1 outside its range") {
+    const int32_t STEP = 335583;
+    CHECK(apu_sleep_steps_due(0, 0, STEP) == 0);
+    CHECK(apu_sleep_steps_due(1000000, 1000, STEP) == 0);        // already there
+    CHECK(apu_sleep_steps_due(999999, 1000, STEP) == 1);
+    CHECK(apu_sleep_steps_due(0, 1364, STEP) == 5);              // one scanline from zero: 4.06 steps
+    CHECK(apu_sleep_steps_due(-1, 1364, STEP) == -1);
+    CHECK(apu_sleep_steps_due(0, -1, STEP) == -1);
+    CHECK(apu_sleep_steps_due(0, 2000001, STEP) == -1);          // cycles x 1000 would not fit
+    CHECK(apu_sleep_steps_due(0, 1364, 0) == -1);
+    for (int32_t pos = 0; pos < 3000000; pos += 77777)
+        for (int32_t cpu = 0; cpu < 4000; cpu += 131) {
+            int32_t n = 0;
+            for (int32_t p = pos; p / 1000 < cpu; p += STEP) n++;
+            CHECK(apu_sleep_steps_due(pos, cpu, STEP) == n);
+        }
+}
+
+TEST_CASE("apu_sleep_quiet_steps: the count of steps before apu_sleep_timer_will_tick turns true") {
+    uint8_t  en[3]     = { 1, 0, 0 };
+    uint16_t timer[3]  = { 0, 0, 0 };
+    uint16_t target[3] = { 3, 1, 1 };
+    CHECK(apu_sleep_quiet_steps(0, en, timer, target) == 7 + 8 * 2);   // third eighth step ticks
+    CHECK(apu_sleep_quiet_steps(7, en, timer, target) == 0 + 8 * 2);
+    timer[0] = 2;
+    CHECK(apu_sleep_quiet_steps(5, en, timer, target) == 2);           // the next eighth step ticks
+    en[0] = 0;
+    CHECK(apu_sleep_quiet_steps(5, en, timer, target) == 0x7fffffff);  // nothing enabled: never
+    en[2] = 1; timer[2] = 0; target[2] = 10;
+    CHECK(apu_sleep_quiet_steps(5, en, timer, target) == 9);
+    timer[2] = 12;                                                     // already past its target
+    CHECK(apu_sleep_quiet_steps(5, en, timer, target) == 0);
+    CHECK(apu_sleep_quiet_steps(8, en, timer, target) == 0);           // a counter out of range: the walk decides
+    CHECK(apu_sleep_quiet_steps(-1, en, timer, target) == 0);
+}
+
+TEST_CASE("apu sleep timers: the shortcut leaves the state the step-by-step walk leaves") {
+    const int32_t STEP = 335583;
+    uint32_t seed = 12345;
+    auto rnd = [&seed](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    int ticks = 0, runs = 0;
+    for (int trial = 0; trial < 20000; trial++) {
+        TimerModel t;
+        t.pos = (int32_t) rnd(1500000);
+        t.counter = (int32_t) rnd(8);
+        for (int i = 0; i < 3; i++) {
+            t.enabled[i] = (uint8_t) (rnd(4) != 0);
+            t.target[i] = (uint16_t) (rnd(8) == 0 ? 256 : 1 + rnd(40));
+            t.timer[i] = (uint16_t) rnd(t.target[i] + (rnd(16) == 0 ? 3 : 0));   // now and then at or past the target
+        }
+        const int32_t cpu = (int32_t) rnd(rnd(8) == 0 ? 40000 : 3000);
+        TimerModel walk = t, fast = t;
+        const bool walkTick = modelWalk(walk, cpu, STEP);
+
+        // the shortcut, then the walk for what is left: apuSleepIdle
+        const int32_t due = apu_sleep_steps_due(fast.pos, cpu, STEP);
+        if (due > 0) {
+            const int32_t quiet = apu_sleep_quiet_steps(fast.counter, fast.enabled, fast.timer, fast.target);
+            const int32_t run = due < quiet ? due : quiet;
+            if (run > 0) {
+                fast.counter = apu_sleep_advance(run, fast.counter, fast.enabled, fast.timer);
+                fast.pos += run * STEP;
+                runs++;
+            }
+        }
+        const bool fastTick = modelWalk(fast, cpu, STEP);
+
+        CHECK(fastTick == walkTick);
+        CHECK(sameTimers(fast, walk));
+        ticks += walkTick;
+    }
+    CHECK(ticks > 1000);    // both ends are exercised
+    CHECK(runs > 10000);
+}
+

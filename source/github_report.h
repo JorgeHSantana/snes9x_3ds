@@ -29,8 +29,11 @@ static inline size_t github_tail_offset(const char* data, size_t len, size_t wan
 // comments of its own, posted first, oldest first, each ending on a line.
 // (2026-12-26: a session of three CPU modes was 92 KB, and the first mode,
 // the one the session was for, fell off the 60 KB tail.)
+// As many parts as the log takes (Jorge, 2026-12-26). The ceiling is only a
+// guard against a runaway file: 40 parts are 2.2 MB, about an hour and a
+// half of the perf lines.
 #define GITHUB_LOG_PART_MAX      57000
-#define GITHUB_LOG_EARLIER_PARTS 3
+#define GITHUB_LOG_EARLIER_PARTS 40
 #define GITHUB_LOG_LINE_MAX      640     // BufferedLog::LINE_CAPACITY
 
 // File offset where the earlier parts begin, given where the tail comment

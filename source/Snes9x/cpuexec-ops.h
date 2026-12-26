@@ -33,6 +33,7 @@ END_EXTERN_C
 #endif
 #include "../idle_skip.h"
 extern uint32 g_idleSkips;   // skips taken, read by the perf line (idle=)
+extern uint32 g_idleSkipCycles;   // SNES cycles those skips jumped over (busy=)
 #include "probecore.h"
 
 uint8 TempAns8;
@@ -5657,6 +5658,8 @@ STATIC inline void __attribute__((always_inline)) CPUShutdown ()
         && Settings.Shutdown
         && !idle_skip_interrupt_due((CPU.Flags & NMI_FLAG) != 0, (CPU.Flags & IRQ_PENDING_FLAG) != 0, CheckFlag (IRQ) != 0))
     {
+        if (CPU.NextEvent > CPU_Cycles)
+            g_idleSkipCycles += (uint32) (CPU.NextEvent - CPU_Cycles);
         CPU_Cycles = CPU.NextEvent;
         g_idleSkips++;
     }

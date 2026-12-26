@@ -617,8 +617,17 @@ que o `3dsx.ld` põe antes de `*(.text.*)`, então os blocos de todos os
 objetos ficam juntos (melhor que a seção própria por objeto prevista
 acima): 154 handlers (`cpuexec-hot.h`, gerado por
 `tools/core-hot/hotset.py`) mais o caminho por linha, 31,2 KB em 8 páginas.
-Histograma de 1.800 quadros idêntico ao da base. Console: a medir, junto
-com os modos de teste de CPU (268 MHz com L2, 804 MHz sem L2).
+Histograma de 1.800 quadros idêntico ao da base.
+
+**Console (2026-12-26, nightly 6d49c8b, modo Old, represa na água): sem
+ganho.** Core 11,69 ms contra 11,15 da base, laço de opcodes 5,78 contra
+5,36, dentro da variação de jogar. Código espalhado não era o gargalo. Os
+modos de teste na mesma sessão (quadro desenhado, us): Old 11694; 268 MHz
+com L2 9393; 804 MHz sem L2 6761; New 2870. A falta de L2 custa 2,3 ms em
+modo Old (laço de opcodes 1,49, tiles 0,57, APU 0,20) e esse é o teto de
+qualquer trabalho de cache; o resto é relógio. Fica no código porque não
+piora nada medido e a parte 1 executa menos instruções (1,5% do laço no
+Azahar); se um A/B com `[perf][work]` igual mostrar perda, tirar a parte 2.
 
 Console na represa antes desta mudança (nightly 8413239, quadro desenhado,
 descontada a medição): ppu 3,89 ms; laço de opcodes 5,36; APU 0,90; evento

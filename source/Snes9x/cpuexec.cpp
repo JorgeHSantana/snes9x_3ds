@@ -47,6 +47,7 @@ register uint8 *fastCPUPC asm ("r9");
 
 
 uint32 g_idleSkips = 0;
+uint32 g_idleSkipCycles = 0;
 #include "core_hot.h"
 #include "cpuexec-hot.h"
 #include "cpuexec-ops.h"

@@ -116,4 +116,71 @@ static inline bool apu_sleep_timer_will_tick(int32_t counter, const uint8_t *ena
            (enabled[1] && timer[1] + 1 >= target[1]);
 }
 
+// The sleeper's timers in one move.
+//
+// S9xUpdateAPUTimer runs once per scanline and a timer step is a quarter of
+// one, so a sleeping SPC700 walked about four steps a call, each asking
+// apu_sleep_timer_will_tick and then S9xIncrementAPUTimers: some 1070 steps
+// a frame in the Megaman X3 dam, where the sound processor's part of the
+// core was 0.9 ms a frame on the console in Old 3DS mode for 383 opcodes
+// really run. The three functions below say how many steps are due, how
+// many of them change no timer output, and apply that many at once; the
+// step that does change one is still taken by the walk, as before.
+
+// Steps S9xIncrementAPUTimers has to run for the timer position `pos`
+// (cycles x 1000, `step` a step) to reach the CPU's cycle: what the walk
+// `while (pos / 1000 < cpuCycles) pos += step` would count. -1 when the
+// numbers are outside what the shortcut handles (the walk then does it).
+static inline int32_t apu_sleep_steps_due(int32_t pos, int32_t cpuCycles, int32_t step)
+{
+    if (pos < 0 || cpuCycles < 0 || cpuCycles > 2000000 || step <= 0)
+        return -1;
+    const int32_t target = cpuCycles * 1000;
+    if (pos >= target)
+        return 0;
+    return (target - pos + step - 1) / step;
+}
+
+// How many steps in a row leave every timer output alone: the number of
+// consecutive steps for which apu_sleep_timer_will_tick is false. Timer 2
+// counts every step; timers 0 and 1 count on the step that takes `counter`
+// to 8, the first of which is 7 - counter steps away.
+static inline int32_t apu_sleep_quiet_steps(int32_t counter, const uint8_t *enabled,
+                                            const uint16_t *timer, const uint16_t *target)
+{
+    if (counter < 0 || counter > 7)
+        return 0;
+    int32_t quiet = 0x7fffffff;
+    if (enabled[2])
+    {
+        const int32_t q = (int32_t) target[2] - 1 - (int32_t) timer[2];
+        quiet = q > 0 ? q : 0;
+    }
+    for (int i = 0; i < 2; i++)
+    {
+        if (!enabled[i])
+            continue;
+        const int32_t m = (int32_t) target[i] - 1 - (int32_t) timer[i];
+        const int32_t q = (7 - counter) + 8 * (m > 0 ? m : 0);
+        if (q < quiet)
+            quiet = q;
+    }
+    return quiet;
+}
+
+// `steps` quiet steps applied to the timers; returns the new counter.
+// `steps` must not pass apu_sleep_quiet_steps: no timer reaches its target.
+static inline int32_t apu_sleep_advance(int32_t steps, int32_t counter, const uint8_t *enabled, uint16_t *timer)
+{
+    if (enabled[2])
+        timer[2] = (uint16_t) (timer[2] + steps);
+    const int32_t total = counter + steps;
+    const int32_t eighths = total >> 3;
+    if (enabled[0])
+        timer[0] = (uint16_t) (timer[0] + eighths);
+    if (enabled[1])
+        timer[1] = (uint16_t) (timer[1] + eighths);
+    return total & 7;
+}
+
 #endif

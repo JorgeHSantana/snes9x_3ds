@@ -1078,6 +1078,22 @@ void S9xAPUSleepSync (void)
 // awake, the step still pending, and the caller runs the opcodes up to it.
 static bool apuSleepIdle (void)
 {
+	// the steps that change no timer output, in one move (apu_sleep.h);
+	// the walk below takes what is left: the step that ticks, or all of
+	// them when the shortcut declines
+	const int32 step = SNES_APUTIMER2_CYCLEx10000 / 10;
+	const int32 due = apu_sleep_steps_due (IAPU.NextAPUTimerPos, CPU.Cycles, step);
+	if (due > 0)
+	{
+		const int32 quiet = apu_sleep_quiet_steps (IAPU.APUTimerCounter, APU.TimerEnabled, APU.Timer, APU.TimerTarget);
+		const int32 run = due < quiet ? due : quiet;
+		if (run > 0)
+		{
+			IAPU.APUTimerCounter = apu_sleep_advance (run, IAPU.APUTimerCounter, APU.TimerEnabled, APU.Timer);
+			IAPU.NextAPUTimerPos += run * step;
+			IAPU.NextAPUTimerPosDiv10000 = IAPU.NextAPUTimerPos / 1000;
+		}
+	}
 	while (IAPU.NextAPUTimerPosDiv10000 < CPU.Cycles)
 	{
 		if (apu_sleep_timer_will_tick (IAPU.APUTimerCounter, APU.TimerEnabled, APU.Timer, APU.TimerTarget))

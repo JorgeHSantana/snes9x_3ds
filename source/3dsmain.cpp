@@ -42,6 +42,7 @@
 #include "3dsgpu.h"
 #include "3dsimpl.h"
 extern uint32 g_idleSkips;   // cpuexec.cpp: idle-loop skips (idle_skip.h)
+extern uint32 g_idleSkipCycles;   // cpuexec.cpp: SNES cycles those skips jumped over
 extern uint32 g_apuSkips;    // apu.cpp: SPC700 idle skips
 extern uint32 g_apuSleeps;   // apu.cpp: SPC700 sleeps on a proven fixed point
 #include "3dsui.h"
@@ -4594,6 +4595,15 @@ void emulatorLoop()
                     (unsigned)(GPU3DSExt.flushTicks / N / TPU), (unsigned)(GPU3DSExt.gpuWaitTicks / N / TPU), (unsigned)(GPU3DSExt.gpuBusyFrames ? GPU3DSExt.gpuBusyTicks / GPU3DSExt.gpuBusyFrames / TPU : 0), GPU3DSExt.drawCalls / (unsigned)N, GPU3DSExt.drawVerts / (unsigned)N, GPU3DSExt.culledTilesWin / (unsigned)N, (unsigned)(g_idleSkips / (uint32)N), (unsigned)(g_apuSkips / (uint32)N), (unsigned)(g_apuSleeps / (uint32)N),
                     (unsigned)(GPU3DSExt.drawRightTicks / N / TPU), (unsigned)(GPU3DSExt.scratchTicks / N / TPU), (unsigned)(GPU3DSExt.splitTicks / N / TPU), (unsigned)GPU3DSExt.flushCalls);
                 {
+                    // how much of the frame the 65816 really ran: two logs of the
+                    // same scene only compare when this matches (a player moving
+                    // gives the game more to do than a savestate standing still)
+                    const unsigned frameCycles = (unsigned)Settings.H_Max * (Settings.PAL ? 312u : 262u);
+                    const unsigned skipped = g_idleSkipCycles / (unsigned)N;
+                    log3dsWrite("[perf][work] 65816 busy=%u%% of the frame (idle skips jumped %u of %u cycles a frame)",
+                        frameCycles ? 100u - (skipped < frameCycles ? skipped * 100u / frameCycles : 100u) : 0u, skipped, frameCycles);
+                }
+                {
                     const u64 TPF = (u64)settings3DS.TicksPerFrame;
                     const u64 nd = s_splitN[0] ? (u64)s_splitN[0] : 1, ns = s_splitN[1] ? (u64)s_splitN[1] : 1;
                     log3dsWrite("[perf][split] drawn %d: load avg=%d%% max=%d%% over-budget=%d core=%u draw=%u | skipped %d: load avg=%d%% max=%d%% over-budget=%d core=%u draw=%u",
@@ -4668,7 +4678,7 @@ void emulatorLoop()
                 probeCoreReport((unsigned)s_frameLoadN);
 #endif
                 s_frameLoad.reset(); s_frameLoadN = 0; s_frameOver = 0; s_frameSkips = 0; GPU3DSExt.shadowDraws = 0; GPU3DSExt.glowDraws = 0;
-                GPU3DSExt.coreTicks = GPU3DSExt.ppuTicks = GPU3DSExt.drawTicks = GPU3DSExt.fxTicks = GPU3DSExt.flushTicks = GPU3DSExt.gpuWaitTicks = GPU3DSExt.gpuBusyTicks = 0; GPU3DSExt.gpuBusyFrames = 0; GPU3DSExt.drawRightTicks = GPU3DSExt.scratchTicks = GPU3DSExt.splitTicks = 0; GPU3DSExt.flushCalls = 0; GPU3DSExt.drawCalls = GPU3DSExt.drawVerts = GPU3DSExt.culledTilesWin = 0; g_idleSkips = 0; g_apuSkips = 0; g_apuSleeps = 0;
+                GPU3DSExt.coreTicks = GPU3DSExt.ppuTicks = GPU3DSExt.drawTicks = GPU3DSExt.fxTicks = GPU3DSExt.flushTicks = GPU3DSExt.gpuWaitTicks = GPU3DSExt.gpuBusyTicks = 0; GPU3DSExt.gpuBusyFrames = 0; GPU3DSExt.drawRightTicks = GPU3DSExt.scratchTicks = GPU3DSExt.splitTicks = 0; GPU3DSExt.flushCalls = 0; GPU3DSExt.drawCalls = GPU3DSExt.drawVerts = GPU3DSExt.culledTilesWin = 0; g_idleSkips = 0; g_idleSkipCycles = 0; g_apuSkips = 0; g_apuSleeps = 0;
             }
         }
 
