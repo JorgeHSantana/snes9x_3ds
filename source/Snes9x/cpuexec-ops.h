@@ -212,6 +212,49 @@ INLINE void  __attribute__((always_inline)) CpuSetPCBase (uint32 Address)
     Memory Read/Write
 ***********************************************************************************************/
 
+// The rare branch of every memory access: a PPU or CPU register, a special
+// chip, a word across a block boundary. Out of line, so an opcode handler
+// carries one call where it carried the whole save / call / reload sequence
+// at each access. In the Megaman X3 Zero Project dam the 102 handlers that
+// run 95% of the game's instructions added up to 20.7 KB, against the 16 KB
+// instruction cache of an Old 3DS (docs/perf-backlog.md E2).
+// Not `cold`: that attribute compiles the function at -Os, and GCC 16.1 at
+// -Os drops writes to the pinned registers (perf-backlog A3).
+#define CPU_SLOW_PATH static __attribute__((noinline))
+
+CPU_SLOW_PATH uint8 CpuGetByteSlow (uint8 *GetAddress, uint32 Address)
+{
+    CpuSaveFastRegisters();
+    uint8 result = S9xGetByteFromRegister(GetAddress, Address);
+    CpuLoadFastRegisters();
+    return result;
+}
+
+CPU_SLOW_PATH uint16 CpuGetWordSlow (uint8 *GetAddress, uint32 Address)
+{
+    CpuSaveFastRegisters();
+    uint16 result = S9xGetWordFromRegister(GetAddress, Address);
+    CpuLoadFastRegisters();
+    return result;
+}
+
+CPU_SLOW_PATH void CpuSetByteSlow (uint8 Byte, uint8 *SetAddress, uint32 Address)
+{
+    CpuSaveFastRegisters();
+    S9xSetByteToRegister(Byte, SetAddress, Address);
+    CpuLoadFastRegisters();
+}
+
+CPU_SLOW_PATH void CpuSetWordSlow (uint16 Word, uint8 *SetAddress, uint32 Address)
+{
+    CpuSaveFastRegisters();
+    S9xSetWordToRegister(Word, SetAddress, Address);
+    CpuLoadFastRegisters();
+}
+
+CPU_SLOW_PATH uint16 CpuGetWordSplit (uint32 Address);
+CPU_SLOW_PATH void CpuSetWordSplit (uint16 Word, uint32 Address);
+
 
 INLINE uint8 __attribute__((always_inline)) CpuGetByte (uint32 Address)
 {
@@ -228,13 +271,7 @@ INLINE uint8 __attribute__((always_inline)) CpuGetByte (uint32 Address)
 #endif
         return (*(GetAddress + (Address & 0xffff)));
     }
-    else 
-    {
-        CpuSaveFastRegisters();
-        uint8 result = S9xGetByteFromRegister(GetAddress, Address);
-        CpuLoadFastRegisters();
-        return result;
-    }
+    return CpuGetByteSlow (GetAddress, Address);
 }
 
 
@@ -258,16 +295,16 @@ INLINE uint16 __attribute__((always_inline)) CpuGetWord (uint32 Address)
             return (*(uint16 *) (GetAddress + (Address & 0xffff)));
         }
 
-        CpuSaveFastRegisters();
-        uint16 result = S9xGetWordFromRegister(GetAddress, Address);
-        CpuLoadFastRegisters();
-        return result;
+        return CpuGetWordSlow (GetAddress, Address);
     }
-    else
-    {
-        OpenBus = CpuGetByte (Address);
-        return (OpenBus | (CpuGetByte (Address + 1) << 8));
-    }
+    return CpuGetWordSplit (Address);
+}
+
+// a word across a block boundary: two byte reads
+CPU_SLOW_PATH uint16 CpuGetWordSplit (uint32 Address)
+{
+    OpenBus = CpuGetByte (Address);
+    return (OpenBus | (CpuGetByte (Address + 1) << 8));
 }
 
 
@@ -287,9 +324,7 @@ INLINE void __attribute__((always_inline)) CpuSetByte (uint8 Byte, uint32 Addres
         return;
     }
 
-    CpuSaveFastRegisters();
-    S9xSetByteToRegister(Byte, SetAddress, Address);
-    CpuLoadFastRegisters();
+    CpuSetByteSlow (Byte, SetAddress, Address);
 }
 
 
@@ -322,9 +357,7 @@ INLINE void __attribute__((always_inline)) CpuSetByteWakeSA1 (uint8 Byte, uint32
         return;
     }
 
-    CpuSaveFastRegisters();
-    S9xSetByteToRegister(Byte, SetAddress, Address);
-    CpuLoadFastRegisters();
+    CpuSetByteSlow (Byte, SetAddress, Address);
 }
 
 
@@ -343,19 +376,18 @@ INLINE void __attribute__((always_inline)) CpuSetWord (uint16 Word, uint32 Addre
             *(uint16 *) (SetAddress + (Address & 0xffff)) = Word;
             return;
         }	
-            
-        CpuSaveFastRegisters();
-        S9xSetWordToRegister(Word, SetAddress, Address);
-        CpuLoadFastRegisters();
 
-    }
-    else
-    {
-        CpuSetByte(Word&0x00FF, Address);
-        CpuSetByte(Word>>8, Address+1);
+        CpuSetWordSlow (Word, SetAddress, Address);
         return;
     }
+    CpuSetWordSplit (Word, Address);
+}
 
+// a word across a block boundary: two byte writes
+CPU_SLOW_PATH void CpuSetWordSplit (uint16 Word, uint32 Address)
+{
+    CpuSetByte(Word&0x00FF, Address);
+    CpuSetByte(Word>>8, Address+1);
 }
 
 
@@ -386,18 +418,10 @@ INLINE void __attribute__((always_inline)) CpuSetWordWakeSA1 (uint16 Word, uint3
 
             return;
         }	
-        CpuSaveFastRegisters();
-        S9xSetWordToRegister(Word, SetAddress, Address);
-        CpuLoadFastRegisters();
-
-    }
-    else
-    {
-        CpuSetByte(Word&0x00FF, Address);
-        CpuSetByte(Word>>8, Address+1);
+        CpuSetWordSlow (Word, SetAddress, Address);
         return;
     }
-
+    CpuSetWordSplit (Word, Address);
 }
 
 

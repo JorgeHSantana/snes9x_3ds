@@ -47,6 +47,8 @@ register uint8 *fastCPUPC asm ("r9");
 
 
 uint32 g_idleSkips = 0;
+#include "core_hot.h"
+#include "cpuexec-hot.h"
 #include "cpuexec-ops.h"
 #include "probecore.h"
 
@@ -142,7 +144,7 @@ inline void __attribute__ ((always_inline)) S9xHandleFlags()
 }
 
 
-void S9xDoHBlankProcessingWithRegisters()
+CORE_HOT void S9xDoHBlankProcessingWithRegisters()
 {
 	CpuSaveFastRegisters();
 	S9xDoHBlankProcessing();
@@ -255,7 +257,7 @@ void S9xDoHBlankProcessingWithRegisters()
 
 // New Loop
 // The unrolled loop runs faster.
-void S9xMainLoop (void)
+CORE_HOT void S9xMainLoop (void)
 {
 	asm ("stmfd	sp!, {r8, r9, r10, r11}");
 
@@ -412,7 +414,7 @@ int debugFrameCounter = 0;
 // where the core's time goes, on one frame in CORE_PROFILE_EVERY (core_profile.h)
 CoreProfile g_coreProf = {};
 
-void S9xDoHBlankProcessing ()
+CORE_HOT void S9xDoHBlankProcessing ()
 {
 	CORE_PROF_SCOPE(CORE_PH_LINE);
 #ifdef PROBE_CORE

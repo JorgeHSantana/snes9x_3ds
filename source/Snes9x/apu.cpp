@@ -2,6 +2,7 @@
 
 
 #include "snes9x.h"
+#include "core_hot.h"
 #include "spc700.h"
 #include "apu.h"
 #include "soundux.h"
@@ -1003,7 +1004,7 @@ void probeCoreReport(unsigned frames)
 	log3dsWrite("[perf][hist] taken branches %u: no mark %u, mark far %u, interrupt due %u (flags %x: nmi %u, irq %u), skipped %u (%u with a masked irq pending)",
 		(unsigned)g_probeCore.sdCalls, (unsigned)g_probeCore.sdNoMark, (unsigned)g_probeCore.sdFar,
 		(unsigned)g_probeCore.sdFlags, (unsigned)g_probeCore.sdFlagsOr, (unsigned)g_probeCore.sdNmi, (unsigned)g_probeCore.sdIrqOpen, (unsigned)g_probeCore.sdTaken, (unsigned)g_probeCore.sdIrqMasked);
-	probeCoreLogTop("cpu", &g_probeCore.cpuHist[0][0], 5 * 256, 64);
+	probeCoreLogTop("cpu", &g_probeCore.cpuHist[0][0], 5 * 256, 5 * 256);   // every entry that ran: the tail decides the hot set
 	probeCoreLogTop("apu", g_probeCore.apuHist, 256, 40);
 	// the SPC700 code that runs at least a tenth as often as its hottest
 	// address, with the bytes of each instruction start
@@ -1106,7 +1107,7 @@ void S9xAPUSleepPortWrite (void)
 	APU_SLEEP_NOTE_CHANGE();
 }
 
-void S9xUpdateAPUTimer (void)
+CORE_HOT void S9xUpdateAPUTimer (void)
 {
 	CORE_PROF_SCOPE(CORE_PH_APU);
 	PROBE_CORE_SCOPE(apuTicks);

@@ -2,6 +2,7 @@
 
 
 #include "snes9x.h"
+#include "core_hot.h"
 
 #include "memmap.h"
 #include "ppu.h"
@@ -766,7 +767,7 @@ void S9xStartScreenRefresh ()
     }
 }
 
-void RenderLine (uint8 C)
+CORE_HOT void RenderLine (uint8 C)
 {
     if (IPPU.RenderThisFrame)
 	{

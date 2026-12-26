@@ -6,6 +6,7 @@
 #define _IN_DMA_CPP_
 
 #include "snes9x.h"
+#include "core_hot.h"
 
 #include "memmap.h"
 #include "ppu.h"
@@ -1359,7 +1360,7 @@ void S9xTraceSoundDSP (const char *s, int i1 = 0, int i2 = 0, int i3 = 0,
 #endif
 
 
-uint8 S9xDoHDMA (uint8 byte)
+CORE_HOT uint8 S9xDoHDMA (uint8 byte)
 {
     CORE_PROF_SCOPE(CORE_PH_HDMA);
     PROBE_CORE_SCOPE(hdmaTicks);

@@ -607,6 +607,24 @@ testes de host, `size` de `cpuexec.o` antes e depois. Console: `core=`.
 **Ganho / risco.** Depende do E0: grande se o conjunto quente hoje passa de
 16 KB, pequeno se já cabe. Esforço médio, risco baixo.
 
+**Feito (2026-12-26), as duas partes num commit.** Histograma completo da
+represa (build normal): 95% das execuções em 102 handlers e 20,7 KB, 99% em
+154 handlers e 34,2 KB, espalhados por 197 KB. Parte 1: seis funções
+`noinline` em `cpuexec-ops.h` (byte e palavra, leitura e escrita, mais a
+palavra na fronteira de bloco): 95% em 15,2 KB, 99% em 23,4 KB. Parte 2:
+`CORE_HOT` (`core_hot.h`) manda a função para a seção de entrada `.text`,
+que o `3dsx.ld` põe antes de `*(.text.*)`, então os blocos de todos os
+objetos ficam juntos (melhor que a seção própria por objeto prevista
+acima): 154 handlers (`cpuexec-hot.h`, gerado por
+`tools/core-hot/hotset.py`) mais o caminho por linha, 31,2 KB em 8 páginas.
+Histograma de 1.800 quadros idêntico ao da base. Console: a medir, junto
+com os modos de teste de CPU (268 MHz com L2, 804 MHz sem L2).
+
+Console na represa antes desta mudança (nightly 8413239, quadro desenhado,
+descontada a medição): ppu 3,89 ms; laço de opcodes 5,36; APU 0,90; evento
+de linha 0,67; DMA 0,22; HDMA 0,12. Contra o Azahar: 2,7 / 4,3 / 4,3 / 2,0
+/ 2,7 / 1,1 vezes.
+
 ### E3. Base do estado em registrador (r8)
 
 **Situação.** Cada handler abre carregando o endereço do struct da CPU do

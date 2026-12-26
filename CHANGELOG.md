@@ -3,6 +3,10 @@ Notable changes to this project will be documented in this file.
 
 ## Unreleased (nightly)
 
+### Performance
+
+- The 65816 opcode handlers are smaller and the code a scanline runs sits in one block. Every handler that touches memory carried, inline, the rare path that reaches a PPU or CPU register; that path is now a call. And the handlers a game really runs, the line event, the sound processor's entry and HDMA are placed together at the start of the executable instead of in source order among hundreds of handlers that never run. In the Megaman X3 Zero Project dam the handlers behind 95% of the executed instructions went from 20.7 KB to 15.2 KB, and the whole per-line path from 197 KB of spread to a 31 KB block. An Old 3DS has 16 KB of instruction cache and no L2. Same instructions executed, same emulation (the complete opcode histogram of 1800 frames is identical); what it gains on the console is still to be measured.
+
 ### Diagnostics
 
 - `[perf][core]` lines in the log: where the SNES core spends a frame. One frame in 31 is timed part by part, frames that were drawn and frames whose draw was skipped apart: the 65816's opcode loop (`cpu=`), the line event (`line=`), the sound processor (`apu=`), HDMA, DMA and the tile building (`ppu=`, with the sub screen and the main screen apart). Each part is counted without what it calls of the others. `reads=` and `tickread=` give what the measurement itself costs in a sampled frame. Nothing is sampled while the log is off.
