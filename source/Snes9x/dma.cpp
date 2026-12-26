@@ -139,6 +139,7 @@ void S9xDoDMA (uint8 Channel)
 	
     if (Channel > 7 || CPU.InDMA)
 		return;
+    CORE_PROF_SCOPE(CORE_PH_DMA);
     PROBE_CORE_SCOPE(dmaTicks);
 		
     CPU.InDMA = TRUE;
@@ -1360,6 +1361,7 @@ void S9xTraceSoundDSP (const char *s, int i1 = 0, int i2 = 0, int i3 = 0,
 
 uint8 S9xDoHDMA (uint8 byte)
 {
+    CORE_PROF_SCOPE(CORE_PH_HDMA);
     PROBE_CORE_SCOPE(hdmaTicks);
     struct SDMA *p = &DMA [0];
     

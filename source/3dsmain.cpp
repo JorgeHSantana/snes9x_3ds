@@ -4623,6 +4623,38 @@ void emulatorLoop()
                     for (int k = 0; k < 2; k++) { s_splitN[k] = s_splitOver[k] = 0; s_splitLoad[k] = s_splitCore[k] = s_splitDraw[k] = s_splitMax[k] = 0; }
                     s_prevCore = s_prevDraw = 0;
                 }
+                // where the core's time goes, from the sampled frames
+                // (core_profile.h): drawn frames and frames whose draw was
+                // skipped apart; cpu= is what is left outside every part, the
+                // 65816's opcode loop. reads= are the profile's own tick
+                // reads in a sampled frame, tickread= what one costs
+                {
+                    static unsigned s_tickReadNs = 0;
+                    if (!s_tickReadNs) {
+                        const u64 a = svcGetSystemTick();
+                        for (int i = 0; i < 255; i++) (void)svcGetSystemTick();
+                        const u64 b = svcGetSystemTick();
+                        s_tickReadNs = (unsigned)((b - a) * 1000000000ull / 268111856ull / 256);
+                        if (!s_tickReadNs) s_tickReadNs = 1;
+                    }
+                    static const char *const kindName[CORE_KINDS] = { "drawn", "skipped" };
+                    for (int k = 0; k < CORE_KINDS; k++) {
+                        const u64 n = g_coreProf.samples[k];
+                        if (!n) continue;
+                        const u64 *t = g_coreProf.ticks[k];
+                        const unsigned *c = g_coreProf.calls[k];
+                        log3dsWrite("[perf][core] %s sampled=%u us/frame core=%u cpu=%u line=%u apu=%u hdma=%u dma=%u ppu=%u (setup=%u sub=%u main=%u tail=%u) | calls line=%u apu=%u hdma=%u dma=%u sections=%u rendered=%u | reads=%u tickread=%u ns",
+                            kindName[k], (unsigned)n,
+                            (unsigned)(g_coreProf.coreTicks[k] / n / TPU), (unsigned)(core_profile_cpu_ticks(&g_coreProf, k) / n / TPU),
+                            (unsigned)(t[CORE_PH_LINE] / n / TPU), (unsigned)(t[CORE_PH_APU] / n / TPU), (unsigned)(t[CORE_PH_HDMA] / n / TPU), (unsigned)(t[CORE_PH_DMA] / n / TPU),
+                            (unsigned)(core_profile_ppu_ticks(&g_coreProf, k) / n / TPU),
+                            (unsigned)(t[CORE_PH_PPU_SETUP] / n / TPU), (unsigned)(t[CORE_PH_PPU_SUB] / n / TPU), (unsigned)(t[CORE_PH_PPU_MAIN] / n / TPU), (unsigned)(t[CORE_PH_PPU_TAIL] / n / TPU),
+                            (unsigned)(c[CORE_PH_LINE] / n), (unsigned)(c[CORE_PH_APU] / n), (unsigned)(c[CORE_PH_HDMA] / n), (unsigned)(c[CORE_PH_DMA] / n),
+                            (unsigned)(c[CORE_PH_PPU_TAIL] / n), (unsigned)(c[CORE_PH_PPU_MAIN] / n),
+                            (unsigned)(g_coreProf.reads[k] / n), s_tickReadNs);
+                    }
+                    core_profile_window_reset(&g_coreProf);
+                }
 #ifdef PROBE_CORE
                 probeCoreReport((unsigned)s_frameLoadN);
 #endif

@@ -1108,6 +1108,7 @@ void S9xAPUSleepPortWrite (void)
 
 void S9xUpdateAPUTimer (void)
 {
+	CORE_PROF_SCOPE(CORE_PH_APU);
 	PROBE_CORE_SCOPE(apuTicks);
 	PROBE_CORE_COUNT(apuCalls);
 	if (g_apuSleep.state != APU_SLEEP_AWAKE && !apuSleepIdle ())

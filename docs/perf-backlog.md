@@ -491,6 +491,16 @@ diferente de zero) e não executar mais nada até um tique de timer ou uma
 escrita da CPU nas portas, que já marcam `IAPU.APUExecuting = TRUE`. Vira
 o item E1a, antes do E1.
 
+**Divisão do core (2026-12-26, Azahar, cena `mmx3zp-dam-fx`, perfil
+amostrado `[perf][core]` de source/core_profile.h, descontada a própria
+medição).** Quadro desenhado, 3,44 ms no Azahar (contagem de instruções):
+desenho de tiles 43% (tela sub 0,93 ms, principal 0,52 ms), laço de opcodes
+do 65816 36%, evento de linha 10%, SPC700 6%, HDMA 3%, DMA 2%. No console
+(nightly 84c202d) o desenho de tiles custa 2,5 vezes o número do Azahar e o
+resto 3,4 vezes (6,5 a 6,9 ms contra 1,97); um laço apertado de dados tinha
+dado 1,7 vezes. A linha `[perf][core]` vai na nightly para dizer qual parte
+carrega essa diferença no console; E1 a E5 esperam esse número.
+
 ### E1a. SPC700 dorme num ponto fixo provado (feito, 2026-11-14)
 
 Implementado em `source/apu_sleep.h` (lógica pura, `tests/test_apu_sleep.cpp`)

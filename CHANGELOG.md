@@ -3,6 +3,10 @@ Notable changes to this project will be documented in this file.
 
 ## Unreleased (nightly)
 
+### Diagnostics
+
+- `[perf][core]` lines in the log: where the SNES core spends a frame. One frame in 31 is timed part by part, frames that were drawn and frames whose draw was skipped apart: the 65816's opcode loop (`cpu=`), the line event (`line=`), the sound processor (`apu=`), HDMA, DMA and the tile building (`ppu=`, with the sub screen and the main screen apart). Each part is counted without what it calls of the others. `reads=` and `tickread=` give what the measurement itself costs in a sampled frame. Nothing is sampled while the log is off.
+
 ## Stable v2.7.2 (2026-12-26)
 
 ### Performance

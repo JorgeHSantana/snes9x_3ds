@@ -4046,11 +4046,21 @@ void S9xUpdateScreenHardware ()
 {	
 	t3dsStartTimer(TIMER_S9X_UPDATE_SCREEN);
 	const u64 ppuTick0 = svcGetSystemTick();
+	// `last` and `on` serve the sampled core profile (core_profile.h): the
+	// call's time in four parts, cut at CORE_PPU_MARK; what follows the last
+	// mark, or the whole call when nothing is rendered, is the tail
+	struct PpuTicks {
+		u64 t0, last; bool on;
+		~PpuTicks() {
+			const u64 t = svcGetSystemTick();
+			GPU3DSExt.ppuTicks += t - t0;
 #ifdef PROBE_CORE
-	struct PpuTicks { u64 t0; ~PpuTicks() { const u64 d = svcGetSystemTick() - t0; GPU3DSExt.ppuTicks += d; g_probeCore.ppuTicks += d; } } ppuTicks{ ppuTick0 };
-#else
-	struct PpuTicks { u64 t0; ~PpuTicks() { GPU3DSExt.ppuTicks += svcGetSystemTick() - t0; } } ppuTicks{ ppuTick0 };
+			g_probeCore.ppuTicks += t - t0;
 #endif
+			if (on) core_profile_add(&g_coreProf, CORE_PH_PPU_TAIL, t - last);
+		}
+	} ppuTicks{ ppuTick0, ppuTick0, g_coreProf.on };
+#define CORE_PPU_MARK(ph) do { if (ppuTicks.on) { const u64 t_ = svcGetSystemTick(); core_profile_add(&g_coreProf, ph, t_ - ppuTicks.last); ppuTicks.last = t_; g_coreProf.curReads++; } } while (0)
 
     GFX.S = GFX.Screen;
     GFX.r2131 = Memory.FillRAM [0x2131];
@@ -4271,16 +4281,19 @@ void S9xUpdateScreenHardware ()
 			WindowingEnabled[section->StartY] = IPPU.WindowingEnabled;
 		}
 
+		CORE_PPU_MARK(CORE_PH_PPU_SETUP);
 		if (ANYTHING_ON_SUB || (GFX.r2130 & 2) || PPU.BGMode == 5 || PPU.BGMode == 6 || GFX.Pseudo)
 		{
 			S9xRenderScreenHardware (TRUE);	
 			PROBE_PHASE(3);
+			CORE_PPU_MARK(CORE_PH_PPU_SUB);
 		}
 		
 		// Render the main screen.
 		//
 		S9xRenderScreenHardware (FALSE);
 		PROBE_PHASE(4);
+		CORE_PPU_MARK(CORE_PH_PPU_MAIN);
 
 		if (settings3DS.LayerEnabled[LAYER_COLOR_MATH]) {
 			S9xUpdateClipToBlackSections();
@@ -4314,4 +4327,5 @@ void S9xUpdateScreenHardware ()
 	LayerRender.anyDeferred = layer_any_deferred(LayerRender.startY, preTrimEndY + 1);
 
 	t3dsStopTimer(TIMER_S9X_UPDATE_SCREEN);
+#undef CORE_PPU_MARK
 }

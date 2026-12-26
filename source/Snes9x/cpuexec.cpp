@@ -409,8 +409,12 @@ void S9xClearIRQ (uint32 source)
 
 int debugFrameCounter = 0;
 
+// where the core's time goes, on one frame in CORE_PROFILE_EVERY (core_profile.h)
+CoreProfile g_coreProf = {};
+
 void S9xDoHBlankProcessing ()
 {
+	CORE_PROF_SCOPE(CORE_PH_LINE);
 #ifdef PROBE_CORE
 	SProbeHBlank probeHBlank;
 #endif

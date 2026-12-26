@@ -3,8 +3,33 @@
 // -DPROBE_CORE_HIST (per-opcode counters, meant for Azahar: counting costs
 // time on every opcode, so the timers of a HIST build are not to be trusted).
 // Never part of a release build.
+//
+// The release build has its own, sampled split of the core's time
+// (../core_profile.h, the "[perf][core]" lines of the log): CORE_PROF_SCOPE
+// below. It stands next to the probe's scopes at the same places.
 #ifndef _PROBECORE_H_
 #define _PROBECORE_H_
+
+#include <3ds.h>
+#include "../core_profile.h"
+
+extern CoreProfile g_coreProf;   // cpuexec.cpp
+
+// times one part of the core on a sampled frame, without what it calls of
+// the other parts; one test on the other frames
+struct SCoreProfScope
+{
+    u64 t0, before; unsigned char phase; bool on;
+    SCoreProfScope(int ph) : t0(0), before(0), phase((unsigned char)ph), on(g_coreProf.on)
+    {
+        if (on) { before = g_coreProf.curTotal; g_coreProf.curReads += 2; t0 = svcGetSystemTick(); }
+    }
+    ~SCoreProfScope()
+    {
+        if (on) core_profile_add_exclusive(&g_coreProf, phase, svcGetSystemTick() - t0, before);
+    }
+};
+#define CORE_PROF_SCOPE(phase)  SCoreProfScope coreProfScope_(phase)
 
 #if defined(PROBE_CORE_HIST) && !defined(PROBE_CORE)
 #define PROBE_CORE

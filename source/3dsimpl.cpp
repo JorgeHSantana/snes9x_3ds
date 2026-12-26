@@ -45,6 +45,7 @@
 #include "sram_save.h"
 #include "3dssram.h"
 #include "perf_stats.h"
+#include "probecore.h"
 
 // Compiled shaders
 #include "shader_tiles_shbin.h"
@@ -1121,12 +1122,17 @@ void impl3dsRunOneFrame(bool firstFrame, bool skipDrawingFrame, bool presentDimm
 
 	stall3dsStage(STALL_T_MAIN, "frame: SNES core");
 	t3dsStartTimer(TIMER_S9X_MAIN_LOOP);
+	// the core's sampled profile is only read from the log's perf lines
+	if (log3dsIsReady())
+		core_profile_begin_frame(&g_coreProf, !skipDrawingFrame);
 	const u64 coreTick0 = svcGetSystemTick();
 	if (!Settings.SA1)
 		S9xMainLoop();
 	else
 		S9xMainLoopWithSA1();
-	GPU3DSExt.coreTicks += svcGetSystemTick() - coreTick0;
+	const u64 coreTicks = svcGetSystemTick() - coreTick0;
+	GPU3DSExt.coreTicks += coreTicks;
+	core_profile_end_frame(&g_coreProf, coreTicks);
 	t3dsStopTimer(TIMER_S9X_MAIN_LOOP);
 
 	// MSU-1 FMV: a frame marked torn (a large VRAM upload landed inside the
