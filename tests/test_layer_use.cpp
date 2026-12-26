@@ -72,3 +72,29 @@ TEST_CASE("layer use: the counter saturates instead of wrapping to zero") {
     layerUseFrameEnd(&u);
     CHECK(layerUseUsed(&u, 1, 0) == true);
 }
+
+TEST_CASE("layer use: n marks at once leave what n single marks leave") {
+    const uint32_t counts[] = { 0, 1, 2, 957, 0xFFFE, 0xFFFF, 0x10000, 0x12345, 0xFFFFFFFFu };
+    for (uint32_t before : { 0u, 1u, 40000u, 0xFFFFu }) {
+        for (uint32_t n : counts) {
+            LayerUse one; layerUseReset(&one);
+            LayerUse many; layerUseReset(&many);
+            one.acc[1][1] = many.acc[1][1] = (uint16_t)before;
+            const uint32_t steps = n > 0x20000u ? 0x20000u : n;    // past saturation nothing changes
+            for (uint32_t i = 0; i < steps; i++) layerUseMark(&one, 1, 1);
+            layerUseMarkN(&many, 1, 1, n);
+            CHECK(many.acc[1][1] == one.acc[1][1]);
+        }
+    }
+}
+
+TEST_CASE("layer use: n marks out of range are ignored, and zero marks nothing") {
+    LayerUse u; layerUseReset(&u);
+    layerUseMarkN(&u, -1, 0, 5);
+    layerUseMarkN(&u, LAYER_USE_LAYERS, 0, 5);
+    layerUseMarkN(&u, 0, LAYER_USE_PRIOS, 5);
+    layerUseMarkN(&u, 2, 1, 0);
+    layerUseFrameEnd(&u);
+    for (int l = 0; l < LAYER_USE_LAYERS; l++)
+        CHECK(layerUseLayerUsed(&u, l) == false);
+}

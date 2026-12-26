@@ -1,0 +1,14 @@
+{
+  "title": "Super Road Blaster power-on: about 160 BG tiles decoded and re-decoded a frame (tile walk coverage, 2026-12-26)",
+  "rom": "sdmc:/snes/Super Road Blaster (Unl) (MSU1)/Super_Road_Blaster_(Unl)_(MSU1).sfc",
+  "wait": 45,
+  "settings": {
+    "GameScreen": "0",
+    "LogFileEnabled": "1",
+    "UpdateAutoCheck": "0",
+    "AutoSaveLoad": "0"
+  },
+  "log_expect": [
+    "ROM loaded"
+  ]
+}

@@ -46,6 +46,16 @@ static inline void layerUseMark(LayerUse *u, int layer, int prio)
         u->acc[layer][prio]++;
 }
 
+// n marks at once: what n calls of layerUseMark leave (a walk counts its
+// tiles in a local and marks them here, once)
+static inline void layerUseMarkN(LayerUse *u, int layer, int prio, uint32_t n)
+{
+    if (layer < 0 || layer >= LAYER_USE_LAYERS || prio < 0 || prio >= LAYER_USE_PRIOS)
+        return;
+    const uint32_t sum = (uint32_t)u->acc[layer][prio] + (n > 0xFFFFu ? 0xFFFFu : n);
+    u->acc[layer][prio] = (uint16_t)(sum > 0xFFFFu ? 0xFFFFu : sum);
+}
+
 static inline void layerUseFrameEnd(LayerUse *u)
 {
     memcpy(u->last, u->acc, sizeof(u->last));

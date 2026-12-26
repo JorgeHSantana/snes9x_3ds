@@ -672,8 +672,29 @@ inline void __attribute__((always_inline)) S9xCommitLayerSection(bool reuseVerti
 		s_secSegY0 = (u16)GFX.StartY; s_secSegY1 = (u16)GFX.EndY;
 		GPU3DSExt.bgTiles[layer & 3] += GPU3DSExt.bgWalkTiles;
 		GPU3DSExt.bgOpaque[layer & 3] += GPU3DSExt.bgWalkOpaque;
+#ifdef PROBE_PPU_WALK
+		{
+			extern uint32 g_probeWalkHash, g_probeWalkSliced;
+			const uint32 pc[4] = { GPU3DSExt.bgWalkTiles, GPU3DSExt.bgWalkOpaque, GPU3DSExt.bgWalkBlank, GPU3DSExt.bgWalkSliced };
+			for (int i = 0; i < 4; i++) g_probeWalkHash = (g_probeWalkHash ^ pc[i]) * 16777619u;
+			g_probeWalkSliced += GPU3DSExt.bgWalkSliced;
+		}
+#endif
 		GPU3DSExt.bgWalkTiles = GPU3DSExt.bgWalkOpaque = GPU3DSExt.bgWalkBlank = GPU3DSExt.bgWalkSliced = 0;
 	}
+#ifdef PROBE_PPU_WALK
+	if (!reuseVertices) {
+		// what this walk left: its vertices, into the running hash
+		extern uint32 g_probeWalkHash;
+		const SVertexList *pl = &GPU3DS.vertices[VBO_SCENE_TILE];
+		const uint8 *pb = (const uint8 *) pl->data + pl->from * pl->vertexSize;
+		uint32 h = g_probeWalkHash;
+		for (int i = 0, n = pl->count * (int) pl->vertexSize; i < n; i++) h = (h ^ pb[i]) * 16777619u;
+		const uint32 pc[6] = { (uint32) layer, (uint32) pl->count, s_secFullOpaque ? 1u : 0u, (uint32) s_secPlane0, (uint32) s_secPlane1, (uint32) sub };
+		for (int i = 0; i < 6; i++) h = (h ^ pc[i]) * 16777619u;
+		g_probeWalkHash = h;
+	}
+#endif
 	gpu3dsCommitLayerSection(VBO_SCENE_TILE, (LAYER_ID)layer, &renderState, sub, reuseVertices);
 	if (!reuseVertices) {
 		SLayer *ly = &GPU3DSExt.layerList.layers[layer];
@@ -768,6 +789,17 @@ static void m7FlushLines(void)
     s_m7QueueCount = 0;
 }
 
+// -DPROBE_PPU_WALK: where the tile walks spend their time, by layer, and a
+// running hash of what they leave (vertices, counts, layer-use rows). Two
+// builds that walk the same frames log the same hash.
+#ifdef PROBE_PPU_WALK
+uint32 g_probeWalkHash = 2166136261u, g_probeWalkSliced = 0;
+struct ProbeWalk { u64 tkWalk[5], tkCommit[5], tkReuse[5]; uint32 nWalk[5], nReuse[5], strips[5], calls[5], blank[5], conv, recache, variant, verts[5], frames, subWalk[5], lean[5], kind[5]; };
+static ProbeWalk s_pw;
+#define PW(x) x
+#else
+#define PW(x)
+#endif
 void S9xLayerUseFrameStart()
 {
     layerUseFrameStart(&s_layerUse); s_m7DrawnAcc = false;
@@ -779,6 +811,23 @@ void S9xLayerUseFrameEnd()
     layerUseFrameEnd(&s_layerUse); s_m7DrawnLast = s_m7DrawnAcc;
     s_objPalLast = s_objPalAcc; s_objPalAcc = 0;
     for (int p = 0; p < 8; p++) { s_objPalCountLast[p] = s_objPalCountAcc[p]; s_objPalCountAcc[p] = 0; }
+#ifdef PROBE_PPU_WALK
+    if (++s_pw.frames >= 300) {
+        const unsigned f = s_pw.frames;
+        for (int i = 0; i < 5; i++)
+            log3dsWrite("[probe][ppuwalk] L%d per frame: walk=%u us (n=%u.%u onSub=%u lean=%u) commit=%u us reuse=%u us (n=%u.%u) | strips=%u tiles=%u blank=%u verts=%u | tile=%u bits=%u direct=%u hi=%u variantBg=%u",
+                i, (unsigned)(s_pw.tkWalk[i] * 1000000 / SYSCLOCK_ARM11 / f), s_pw.nWalk[i] / f, (s_pw.nWalk[i] * 10 / f) % 10, s_pw.subWalk[i] / f, s_pw.lean[i] / f,
+                (unsigned)(s_pw.tkCommit[i] * 1000000 / SYSCLOCK_ARM11 / f), (unsigned)(s_pw.tkReuse[i] * 1000000 / SYSCLOCK_ARM11 / f), s_pw.nReuse[i] / f, (s_pw.nReuse[i] * 10 / f) % 10,
+                s_pw.strips[i] / f, s_pw.calls[i] / f, s_pw.blank[i] / f, s_pw.verts[i] / f,
+                s_pw.kind[i] & 0xff, (s_pw.kind[i] >> 8) & 0xff, (s_pw.kind[i] >> 16) & 1, (s_pw.kind[i] >> 17) & 1, s_pw.kind[i] >> 18);
+        log3dsWrite("[probe][ppuwalk] per frame: converts=%u.%02u recache=%u.%02u variant=%u.%02u", s_pw.conv / f, (s_pw.conv * 100 / f) % 100, s_pw.recache / f, (s_pw.recache * 100 / f) % 100, s_pw.variant / f, (s_pw.variant * 100 / f) % 100);
+        // the layer-use rows of this frame go into the hash too
+        for (int l = 0; l < LAYER_USE_LAYERS; l++) for (int q = 0; q < LAYER_USE_PRIOS; q++) g_probeWalkHash = (g_probeWalkHash ^ s_layerUse.last[l][q]) * 16777619u;
+        log3dsWrite("[probe][ppuwalk] hash=%08x sliced=%u.%02u a frame", (unsigned)g_probeWalkHash, g_probeWalkSliced / f, (g_probeWalkSliced * 100 / f) % 100);
+        g_probeWalkSliced = 0;
+        memset(&s_pw, 0, sizeof(s_pw));
+    }
+#endif
 }
 unsigned S9xObjPalettesUsedLastFrame() { return s_objPalLast; }
 int S9xObjPaletteCountLastFrame(int pal) { return s_objPalCountLast[pal & 7]; }
@@ -787,64 +836,15 @@ bool S9xLayerUsedLastFrame(int layer, int prio) { return layerUseUsed(&s_layerUs
 bool S9xLayerUsedLastFrameAny(int layer)        { return layerUseLayerUsed(&s_layerUse, layer); }
 
 //-------------------------------------------------------------------
-// Draw a full tile 8xh tile using 3D hardware
+// The atlas position of a BG tile that is not blank, decoding it first
+// when its palette changed since the last decode, or through the HDMA
+// palette variants when its palette changes down the frame.
 //-------------------------------------------------------------------
-inline void __attribute__((always_inline)) S9xDrawBGFullTileHardwareInline (
-    int tileSize, int tileShift, int paletteShift, int paletteMask, int startPalette, bool directColourMode,
-	bool variantPossible,
-	int prio, int depth0, int depth1,
-	int32 snesTile, int32 screenX, int32 screenY,
-	int32 startLine, int32 height, bool stretchedTy,
-	// horizontal slice of the 8px tile (issue #70's priority-gap fill
-	// draws partial extensions); the defaults keep every other caller
-	// emitting the full tile exactly as before
-	int32 sliceX0 = 0, int32 sliceX1 = 8)
+inline int __attribute__((always_inline)) S9xResolveBGTileTexture (
+	uint32 tileAddrDiv8, int32 snesTile, uint8 *pCache,
+	int paletteShift, int paletteMask, int startPalette, bool directColourMode,
+	bool variantPossible)
 {
-	layerUseMark(&s_layerUse, s_layerUseBg, prio);
-    uint32 TileAddr = BG.TileAddress + ((snesTile & 0x3ff) << tileShift);
-
-	// Bug fix: overflow in Dragon Ball Budoten 3
-	// (this was accidentally removed while optimizing for this 3DS port)
-	TileAddr &= 0xff00ffff;		// hope the compiler generates a BIC instruction.
-
-    uint32 TileNumber = TileAddr >> tileShift;
-	uint32 tileAddrDiv8 = TileAddr >> 3;
-    uint8 *pCache = &BG.Buffer[TileNumber << 6];
-	
-    if (!BG.Buffered [TileNumber])
-    {
-	    BG.Buffered[TileNumber] = S9xConvertTileTo8Bit (pCache, TileAddr);
-        if (BG.Buffered [TileNumber] == BLANK_TILE)
-        {
-            GPU3DSExt.bgWalkBlank++;
-            return;
-        }
-
-		TILE_STAMP(tileAddrDiv8, 0) = 0;
-		TILE_STAMP(tileAddrDiv8, 1) = 0;
-		TILE_STAMP(tileAddrDiv8, 2) = 0;
-		TILE_STAMP(tileAddrDiv8, 3) = 0;
-		TILE_STAMP(tileAddrDiv8, 4) = 0;
-		TILE_STAMP(tileAddrDiv8, 5) = 0;
-		TILE_STAMP(tileAddrDiv8, 6) = 0;
-		TILE_STAMP(tileAddrDiv8, 7) = 0;
-    }
-
-    if (BG.Buffered [TileNumber] == BLANK_TILE)
-    {
-        GPU3DSExt.bgWalkBlank++;
-	    return;
-    }
-
-	// this BG walk's tiles: how many are fully opaque, blank, or a slice
-	// (the occlusion cull needs the walk to have covered its segment with
-	// opaque tiles only; the probe logs the per-frame totals)
-	GPU3DSExt.bgWalkTiles++;
-	if (BG.Buffered [TileNumber] == OPAQUE_TILE)
-		GPU3DSExt.bgWalkOpaque++;
-	if (sliceX0 != 0 || sliceX1 != 8)
-		GPU3DSExt.bgWalkSliced++;
-
 	uint8 pal = (snesTile >> 10) & paletteMask;
 	int texturePos = cache3dsGetTexturePositionFast(tileAddrDiv8, pal);
 
@@ -887,13 +887,85 @@ inline void __attribute__((always_inline)) S9xDrawBGFullTileHardwareInline (
 			paletteFrame[pal],
 			pCache,
 			screenColors);
+		PW(s_pw.variant++);
     }
     else if (TILE_STAMP(tileAddrDiv8, pal) != paletteFrame[pal])
     {
         texturePos = cacheGetSwapTexturePositionForAltFrameFast(tileAddrDiv8, pal);
         TILE_STAMP(tileAddrDiv8, pal) = paletteFrame[pal];
         cache3dsCacheSnesTileToTexturePosition(pCache, screenColors, texturePos);
+		PW(s_pw.recache++);
     }
+
+	return texturePos;
+}
+
+
+//-------------------------------------------------------------------
+// Draw a full tile 8xh tile using 3D hardware
+//-------------------------------------------------------------------
+inline void __attribute__((always_inline)) S9xDrawBGFullTileHardwareInline (
+    int tileSize, int tileShift, int paletteShift, int paletteMask, int startPalette, bool directColourMode,
+	bool variantPossible,
+	int prio, int depth0, int depth1,
+	int32 snesTile, int32 screenX, int32 screenY,
+	int32 startLine, int32 height, bool stretchedTy,
+	// horizontal slice of the 8px tile (issue #70's priority-gap fill
+	// draws partial extensions); the defaults keep every other caller
+	// emitting the full tile exactly as before
+	int32 sliceX0 = 0, int32 sliceX1 = 8)
+{
+	layerUseMark(&s_layerUse, s_layerUseBg, prio);
+	PW(s_pw.calls[s_layerUseBg & 3]++);
+    uint32 TileAddr = BG.TileAddress + ((snesTile & 0x3ff) << tileShift);
+
+	// Bug fix: overflow in Dragon Ball Budoten 3
+	// (this was accidentally removed while optimizing for this 3DS port)
+	TileAddr &= 0xff00ffff;		// hope the compiler generates a BIC instruction.
+
+    uint32 TileNumber = TileAddr >> tileShift;
+	uint32 tileAddrDiv8 = TileAddr >> 3;
+    uint8 *pCache = &BG.Buffer[TileNumber << 6];
+	
+    if (!BG.Buffered [TileNumber])
+    {
+	    BG.Buffered[TileNumber] = S9xConvertTileTo8Bit (pCache, TileAddr);
+		PW(s_pw.conv++);
+        if (BG.Buffered [TileNumber] == BLANK_TILE)
+        {
+            GPU3DSExt.bgWalkBlank++;
+            return;
+        }
+
+		TILE_STAMP(tileAddrDiv8, 0) = 0;
+		TILE_STAMP(tileAddrDiv8, 1) = 0;
+		TILE_STAMP(tileAddrDiv8, 2) = 0;
+		TILE_STAMP(tileAddrDiv8, 3) = 0;
+		TILE_STAMP(tileAddrDiv8, 4) = 0;
+		TILE_STAMP(tileAddrDiv8, 5) = 0;
+		TILE_STAMP(tileAddrDiv8, 6) = 0;
+		TILE_STAMP(tileAddrDiv8, 7) = 0;
+    }
+
+    if (BG.Buffered [TileNumber] == BLANK_TILE)
+    {
+        GPU3DSExt.bgWalkBlank++;
+		PW(s_pw.blank[s_layerUseBg & 3]++);
+	    return;
+    }
+
+	// this BG walk's tiles: how many are fully opaque, blank, or a slice
+	// (the occlusion cull needs the walk to have covered its segment with
+	// opaque tiles only; the probe logs the per-frame totals)
+	GPU3DSExt.bgWalkTiles++;
+	if (BG.Buffered [TileNumber] == OPAQUE_TILE)
+		GPU3DSExt.bgWalkOpaque++;
+	if (sliceX0 != 0 || sliceX1 != 8)
+		GPU3DSExt.bgWalkSliced++;
+
+	const int texturePos = S9xResolveBGTileTexture(
+		tileAddrDiv8, snesTile, pCache,
+		paletteShift, paletteMask, startPalette, directColourMode, variantPossible);
 
 
 	// Render tile
@@ -913,6 +985,287 @@ inline void __attribute__((always_inline)) S9xDrawBGFullTileHardwareInline (
 		x0, y0, x1, y1,
 		tx0, ty0,
 		tx1, ty1, (snesTile & (H_FLIP | V_FLIP)) + texturePos);
+}
+
+
+//-------------------------------------------------------------------
+// A BG walk, one row of tiles at a time, in a function of its own.
+//
+// S9xDrawBGFullTileHardwareInline above is expanded inside the walk of
+// the whole layer, where the tile competes for registers with the walk's
+// own state and with paths a frame almost never takes (the first decode
+// of a tile, the atlas position of a new tile, a palette change, the
+// HDMA palette variants, the priority-gap slices). It came to about 140
+// instructions a tile, most of them loads and stores of the vertex
+// cursor, the walk counters and the layer-use row, and a frame walks
+// some 2,800 tiles.
+//
+// S9xBgWalkRow does a row with everything it needs in registers: the
+// tile that is already decoded with its current palette goes straight to
+// its two vertices, anything else leaves through S9xBgWalkConvert or
+// S9xBgWalkTexture, which run the generic code. The vertices, the cache
+// calls and their order, and the totals the walk leaves are the generic
+// path's: -DBG_WALK_GENERIC compiles the walk the old way and
+// -DPROBE_PPU_WALK logs a hash of what a walk leaves, to compare the two.
+//
+// A walk with priority-gap slices (fillWidth) keeps the generic path:
+// its slices go between the tiles of the row.
+//-------------------------------------------------------------------
+struct SBgRow
+{
+	// the walk: the same for every row
+	uint32		tileAddress;
+	uint8		*buffer;		// decoded tiles, 64 bytes each
+	uint8		*buffered;		// their state: 0 not decoded, blank, opaque...
+	uint32		*paletteFrame;	// palette stamps the atlas entries are compared with
+	uint32		variantPals;	// bit p: tiles of palette p take the HDMA variant path
+	int			startPalette;
+	int			hiShift;		// 1 when the screen is 512 wide
+	bool		variantPossible;
+
+	// the row
+	uint16		*t;				// the first tile of the row in the tilemap
+	uint16		*b1, *b2;		// the two screens the row wraps between
+	uint32		quot;			// tilemap column of the first tile
+	uint32		t1, t2;			// 16x16: which half of the tile this row is
+	int			sX;				// screen x of the first tile
+	int			tiles;			// tiles in the row
+	int			y0P0, y0P1;		// vertex y of the row by tile priority (carries the depth)
+	int			lines;			// lines the row is tall
+	int			ty0, ty1;		// texture rows
+
+	// what the walk leaves
+	STileVertex	*v;				// next vertex of the tile list
+	uint32		walked;			// tiles seen, blank or not
+	uint32		walkedP1;		// ...of them, priority 1
+	uint32		blank;			// tiles skipped as blank
+	uint32		opaque;			// tiles emitted with no transparent pixel
+};
+
+typedef void (*SBgRowFn)(SBgRow *row);
+
+// S9xBgWalkRowBody stores a tile's two vertices as five words, wherever
+// in the list they fall
+static_assert(sizeof(STileVertex) == 10, "a tile vertex is five 16-bit values");
+typedef uint32 __attribute__((may_alias, aligned(1))) SBgWalkWord;
+
+// first use of a tile: decode it (the generic path's steps)
+static __attribute__((noinline)) uint32 S9xBgWalkConvert(uint8 *buffered, uint32 TileNumber, uint8 *pCache, uint32 TileAddr)
+{
+	const uint32 tileAddrDiv8 = TileAddr >> 3;
+	const uint32 state = S9xConvertTileTo8Bit (pCache, TileAddr);
+	buffered[TileNumber] = state;
+	PW(s_pw.conv++);
+	if (state != BLANK_TILE)
+	{
+		TILE_STAMP(tileAddrDiv8, 0) = 0;
+		TILE_STAMP(tileAddrDiv8, 1) = 0;
+		TILE_STAMP(tileAddrDiv8, 2) = 0;
+		TILE_STAMP(tileAddrDiv8, 3) = 0;
+		TILE_STAMP(tileAddrDiv8, 4) = 0;
+		TILE_STAMP(tileAddrDiv8, 5) = 0;
+		TILE_STAMP(tileAddrDiv8, 6) = 0;
+		TILE_STAMP(tileAddrDiv8, 7) = 0;
+	}
+	return state;
+}
+
+// a tile whose atlas entry is not ready to use as it is
+static __attribute__((noinline)) int S9xBgWalkTexture(
+	uint32 tileAddrDiv8, int32 snesTile, uint8 *pCache,
+	int paletteShift, int paletteMask, int startPalette, bool directColourMode,
+	bool variantPossible)
+{
+	return S9xResolveBGTileTexture(
+		tileAddrDiv8, snesTile, pCache,
+		paletteShift, paletteMask, startPalette, directColourMode, variantPossible);
+}
+
+// One row. anyVariantPal is whether the walk has a palette that HDMA
+// changes down the frame (row->variantPals): a constant in each of the
+// two copies S9xBgWalkRow chooses between, so the usual copy does not
+// test for it on every tile.
+//
+// A tile is two 10-byte vertices, (x0, y0, z, 0, ty0) and (x1, y1, z, 8,
+// ty1), all 16 bits: stored here as five 32-bit words, of which the parts
+// that only depend on the row are made before the loop.
+template <int tileSize, int tileShift, int paletteShift, int paletteMask, bool directColourMode>
+static inline __attribute__((always_inline)) void S9xBgWalkRowBody(SBgRow *row, const bool anyVariantPal)
+{
+	const uint32 tileAddress = row->tileAddress;
+	uint8 *const buffered = row->buffered;
+	const uint32 *const paletteFrame = row->paletteFrame;
+	const uint32 variantPals = row->variantPals;
+	uint16 *const b1 = row->b1;
+	uint16 *const b2 = row->b2;
+
+	// by tile priority: y0 in the high half of the first word, y1 in the
+	// low half of the fourth (y carries the depth and is never negative)
+	const uint32 y0High[2] = { (uint32)row->y0P0 << 16, (uint32)row->y0P1 << 16 };
+	const uint32 y1Low[2] = { (uint32)(row->y0P0 + row->lines) & 0xffff, (uint32)(row->y0P1 + row->lines) & 0xffff };
+	const uint32 ty0Low = (uint32)row->ty0 & 0xffff;
+	const uint32 lastWord = 8u | ((uint32)row->ty1 << 16);
+	const uint32 xStep = 8u << row->hiShift;
+
+	uint16 *t = row->t;
+	uint32 Quot = row->quot;
+	uint32 x = (uint32)row->sX << row->hiShift;		// screen x of the tile, may be negative
+	SBgWalkWord *v = (SBgWalkWord *)row->v;
+
+	// the row's counts in one register (a row is 33 tiles at most):
+	// priority-1 tiles in bits 0-7, opaque tiles in bits 8-15. The blank
+	// ones are those that left no vertices.
+	uint32 counts = 0;
+
+	// the entry is usable as it is when it has a position, its palette is
+	// not one HDMA changes down the frame and it was decoded with the
+	// palette's current colours. Direct colour always asks the generic
+	// path (it may have its colour maps to rebuild), and so would a
+	// 256-colour layer with palette bits, which there is none of.
+	const bool fastEntries = !directColourMode && (paletteShift != 0 || paletteMask == 0);
+
+	for (int tno = row->tiles; tno > 0; tno--, x += xStep, Quot++)
+	{
+		const uint32 Tile = READ_2BYTES(t);
+		const uint32 tpriority = (Tile & 0x2000) >> 13;
+		counts += tpriority;
+
+		int32 modifiedTile;
+		if (tileSize == 8) {
+			modifiedTile = Tile;
+		} else {
+			if (Tile & H_FLIP) {
+				modifiedTile = (Tile & V_FLIP)
+					? Tile + row->t2 + 1 - (Quot & 1)
+					: Tile + row->t1 + 1 - (Quot & 1);
+			} else {
+				modifiedTile = (Tile & V_FLIP)
+					? Tile + row->t2 + (Quot & 1)
+					: Tile + row->t1 + (Quot & 1);
+			}
+		}
+
+		uint32 TileAddr = tileAddress + ((modifiedTile & 0x3ff) << tileShift);
+
+		// Bug fix: overflow in Dragon Ball Budoten 3
+		TileAddr &= 0xff00ffff;
+
+		const uint32 TileNumber = TileAddr >> tileShift;
+		const uint32 tileAddrDiv8 = TileAddr >> 3;
+
+		uint32 state = buffered[TileNumber];
+		if (__builtin_expect(state == 0, 0))
+			state = S9xBgWalkConvert(buffered, TileNumber, &row->buffer[TileNumber << 6], TileAddr);
+
+		if (state != BLANK_TILE)
+		{
+			if (state == OPAQUE_TILE)
+				counts += 0x100;
+
+			const uint32 pal = (modifiedTile >> 10) & paletteMask;
+			const STileCacheEntry *entry = &GPU3DSExt.tileCache[COMPOSE_HASH(tileAddrDiv8, pal)];
+			uint32 texturePos = entry->pos;
+
+			if (__builtin_expect(!fastEntries || texturePos == 0 || (anyVariantPal && ((variantPals >> pal) & 1)) || entry->stamp != paletteFrame[pal], 0))
+				texturePos = (uint32)S9xBgWalkTexture(
+					tileAddrDiv8, modifiedTile, &row->buffer[TileNumber << 6],
+					paletteShift, paletteMask, row->startPalette, directColourMode, row->variantPossible);
+
+			// the flips are the two top bits and a position stays under them
+			const uint32 z = ((modifiedTile & (H_FLIP | V_FLIP)) + texturePos) & 0xffff;
+
+			v[0] = (x & 0xffff) | y0High[tpriority];		// x0, y0
+			v[1] = z;										// z, tx0 = 0
+			v[2] = ty0Low | ((x + xStep) << 16);			// ty0, x1
+			v[3] = y1Low[tpriority] | (z << 16);			// y1, z
+			v[4] = lastWord;								// tx1 = 8, ty1
+			v += 5;
+		}
+
+		if (tileSize == 8)
+		{
+			t++;
+			if (Quot == 31)
+				t = b2;
+			else
+				if (Quot == 63)
+					t = b1;
+		}
+		else
+		{
+			t += Quot & 1;
+			if (Quot == 63)
+				t = b2;
+			else
+				if (Quot == 127)
+					t = b1;
+		}
+	}
+
+	const uint32 emitted = (uint32)(v - (SBgWalkWord *)row->v) / 5;
+
+	row->v = (STileVertex *)v;
+	row->walked += row->tiles;
+	row->walkedP1 += counts & 0xff;
+	row->blank += row->tiles - emitted;
+	row->opaque += counts >> 8;
+}
+
+template <int tileSize, int tileShift, int paletteShift, int paletteMask, bool directColourMode>
+static __attribute__((noinline)) void S9xBgWalkRow(SBgRow *row)
+{
+	if (__builtin_expect(row->variantPals != 0, 0))
+		S9xBgWalkRowBody<tileSize, tileShift, paletteShift, paletteMask, directColourMode>(row, true);
+	else
+		S9xBgWalkRowBody<tileSize, tileShift, paletteShift, paletteMask, directColourMode>(row, false);
+}
+
+// the walk's constants and zeroed totals
+static inline __attribute__((always_inline)) void S9xBgWalkBegin(
+	SBgRow *row, int paletteShift, int paletteMask, int startPalette, bool directColourMode, bool variantPossible)
+{
+	const SVertexList *list = &GPU3DS.vertices[VBO_SCENE_TILE];
+
+	row->tileAddress = BG.TileAddress;
+	row->buffer = BG.Buffer;
+	row->buffered = BG.Buffered;
+	row->startPalette = startPalette;
+	row->hiShift = GPU3DSExt.render2x.enabled ? 1 : 0;
+	row->variantPossible = variantPossible;
+
+	// the stamps S9xResolveBGTileTexture compares an entry with
+	if (directColourMode)
+		row->paletteFrame = GFX.PaletteFrame;
+	else if (paletteShift == 2)
+		row->paletteFrame = GFX.PaletteFrame4BG[startPalette >> 5];
+	else if (paletteShift == 0)
+		row->paletteFrame = GFX.PaletteFrame256;
+	else
+		row->paletteFrame = GFX.PaletteFrame;
+
+	// ...and the palettes it sends through the HDMA variants
+	row->variantPals = 0;
+	if (variantPossible)
+		for (int pal = 0; pal <= paletteMask; pal++)
+			if (S9xUseHdmaPaletteVariantPath(paletteShift, startPalette, paletteShift == 0 ? 0 : pal))
+				row->variantPals |= 1u << pal;
+
+	row->v = (STileVertex *) list->data + list->from + list->count;
+	row->walked = row->walkedP1 = row->blank = row->opaque = 0;
+}
+
+// the totals out: the vertex list's count, the walk counters, the layer-use rows
+static inline __attribute__((always_inline)) void S9xBgWalkEnd(SBgRow *row)
+{
+	SVertexList *list = &GPU3DS.vertices[VBO_SCENE_TILE];
+
+	list->count = (int)(row->v - ((STileVertex *) list->data + list->from));
+	GPU3DSExt.bgWalkTiles += row->walked - row->blank;
+	GPU3DSExt.bgWalkOpaque += row->opaque;
+	GPU3DSExt.bgWalkBlank += row->blank;
+	layerUseMarkN(&s_layerUse, s_layerUseBg, 0, row->walked - row->walkedP1);
+	layerUseMarkN(&s_layerUse, s_layerUseBg, 1, row->walkedP1);
+	PW(s_pw.calls[s_layerUseBg & 3] += row->walked; s_pw.blank[s_layerUseBg & 3] += row->blank; s_pw.lean[s_layerUseBg & 3]++);
 }
 
 
@@ -1623,6 +1976,7 @@ static inline void S9xComputePriorityFillWidth(int bg, bool hires,
 }
 
 inline void __attribute__((always_inline)) S9xDrawBackgroundHardwarePriority0Inline (
+    SBgRowFn walkRow,
     int tileSize, int tileShift, int bitShift, int paletteShift, int paletteMask, int startPalette, bool directColourMode,
     uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
@@ -1638,9 +1992,11 @@ inline void __attribute__((always_inline)) S9xDrawBackgroundHardwarePriority0Inl
 	// So if the subscreen has already been drawn, and we are drawing the main screen,
 	// we simply just redraw the same vertices that we have saved.
 	//
+	PW(const u64 pwT0 = svcGetSystemTick());
 	if (layerVerticesCount[bg] > 0)
 	{
 		S9xCommitLayerSection(true, bg, sub);
+		PW(s_pw.tkReuse[bg] += svcGetSystemTick() - pwT0; s_pw.nReuse[bg]++);
 
 		return;
 	}
@@ -1719,8 +2075,20 @@ inline void __attribute__((always_inline)) S9xDrawBackgroundHardwarePriority0Inl
 		OffsetShift = 3;
     }
 
+	// a walk with no priority-gap slices goes row by row through walkRow
+	// (S9xBgWalkRow); with slices, or with -DBG_WALK_GENERIC, tile by tile below
+#ifndef BG_WALK_GENERIC
+	const bool rowWalk = fillWidth == 0;
+#else
+	const bool rowWalk = false;
+#endif
+	SBgRow row;
+	if (rowWalk)
+		S9xBgWalkBegin(&row, paletteShift, paletteMask, startPalette, directColourMode, variantPossible);
+
     for (uint32 Y = LayerRender.startY[bg]; Y <= GFX.EndY; Y += Lines)
     {
+		PW(s_pw.strips[bg]++);
 		uint32 VOffset = LineData [Y].BG[bg].VOffset;
 		uint32 HOffset = LineData [Y].BG[bg].HOffset;
 
@@ -1817,6 +2185,25 @@ inline void __attribute__((always_inline)) S9xDrawBackgroundHardwarePriority0Inl
 
 
 			int tilesToDraw = sX == 0 ? 32 : 33;
+
+			if (rowWalk)
+			{
+				row.t = t;
+				row.b1 = b1;
+				row.b2 = b2;
+				row.quot = Quot;
+				row.t1 = t1;
+				row.t2 = t2;
+				row.sX = sX;
+				row.tiles = tilesToDraw;
+				row.y0P0 = sY + depth0;
+				row.y0P1 = sY + depth1;
+				row.lines = Lines;
+				row.ty0 = VirtAlign >> 3;
+				row.ty1 = stretchedTy ? (row.ty0 + 1) : (row.ty0 + Lines);	// +1: nearest-neighbour floors all rows to ty0
+				walkRow(&row);
+				continue;
+			}
 
 			int32 fillTile = 0;
 			bool haveFillTile = false;
@@ -1927,10 +2314,16 @@ inline void __attribute__((always_inline)) S9xDrawBackgroundHardwarePriority0Inl
 		}
     }
 
+	if (rowWalk)
+		S9xBgWalkEnd(&row);
+
 	layerVerticesCount[bg] = GPU3DS.vertices[VBO_SCENE_TILE].count;
+	PW(s_pw.kind[bg] = (s_pw.kind[bg] & ~0x3ffffu) | (uint32)tileSize | ((uint32)bitShift << 8) | (directColourMode ? 0x10000u : 0) | (GPU3DSExt.render2x.enabled ? 0x20000u : 0); s_pw.kind[bg] += variantPossible ? 0x40000u : 0);
+	PW(const u64 pwT1 = svcGetSystemTick(); s_pw.tkWalk[bg] += pwT1 - pwT0; s_pw.nWalk[bg]++; s_pw.subWalk[bg] += sub ? 1 : 0; s_pw.verts[bg] += layerVerticesCount[bg] > 0 ? layerVerticesCount[bg] : 0);
 	
 	if (layerVerticesCount[bg] > 0)
 		S9xCommitLayerSection(false, bg, sub);
+	PW(s_pw.tkCommit[bg] += svcGetSystemTick() - pwT1);
 }
 
 
@@ -1942,6 +2335,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_4Color_8x8
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<8, 4, 2, 7, false>,
         8,              // tileSize
         4,              // tileShift
 		2,				// bitShift
@@ -1956,6 +2350,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_4Color_16x16
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<16, 4, 2, 7, false>,
         16,             // tileSize
         4,              // tileShift
 		2,				// bitShift
@@ -1970,6 +2365,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_Mode0_4Color_8x8
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<8, 4, 2, 7, false>,
         8,              // tileSize
         4,              // tileShift
 		2,				// bitShift
@@ -1984,6 +2380,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_Mode0_4Color_16x16
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<16, 4, 2, 7, false>,
         16,             // tileSize
         4,              // tileShift
 		2,				// bitShift
@@ -2028,6 +2425,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_16Color_8x8
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<8, 5, 4, 7, false>,
         8,              // tileSize
         5,              // tileShift
 		4,				// bitShift
@@ -2042,6 +2440,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_16Color_16x16
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<16, 5, 4, 7, false>,
         16,             // tileSize
         5,              // tileShift
 		4,				// bitShift
@@ -2077,6 +2476,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_256NormalColor_8x8
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<8, 6, 0, 0, false>,
         8,              // tileSize
         6,              // tileShift
 		8,				// bitShift
@@ -2091,6 +2491,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_256NormalColor_16x16
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<16, 6, 0, 0, false>,
         16,             // tileSize
         6,              // tileShift
 		8,				// bitShift
@@ -2105,6 +2506,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_256DirectColor_8x8
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<8, 6, 0, 0, true>,
         8,              // tileSize
         6,              // tileShift
 		8,				// bitShift
@@ -2119,6 +2521,7 @@ void S9xDrawBackgroundHardwarePriority0Inline_256DirectColor_16x16
     (uint32 BGMode, uint32 bg, bool sub, int depth0, int depth1)
 {
     S9xDrawBackgroundHardwarePriority0Inline(
+        S9xBgWalkRow<16, 6, 0, 0, true>,
         16,             // tileSize
         6,              // tileShift
 		8,				// bitShift
@@ -2875,9 +3278,11 @@ void S9xDrawOBJSHardware (bool8 sub, int depth = 0, int priority = 0)
 	// So if the subscreen has already been drawn, and we are drawing the main screen,
 	// we simply just redraw the same vertices that we have saved.
 	//
+	PW(const u64 pwT0 = svcGetSystemTick());
 	if (layerVerticesCount[LAYER_OBJ] > 0)
 	{
 		S9xCommitObjLayerSection(true, sub);
+		PW(s_pw.tkReuse[4] += svcGetSystemTick() - pwT0; s_pw.nReuse[4]++);
 
 		return;
 	}
@@ -3053,9 +3458,11 @@ void S9xDrawOBJSHardware (bool8 sub, int depth = 0, int priority = 0)
 	}
 
 	layerVerticesCount[LAYER_OBJ] = GPU3DS.vertices[VBO_SCENE_OBJ].count;
+	PW(const u64 pwT1 = svcGetSystemTick(); s_pw.tkWalk[4] += pwT1 - pwT0; s_pw.nWalk[4]++; s_pw.subWalk[4] += sub ? 1 : 0; s_pw.verts[4] += layerVerticesCount[LAYER_OBJ] > 0 ? layerVerticesCount[LAYER_OBJ] : 0);
 
 	if (layerVerticesCount[LAYER_OBJ] > 0)
 		S9xCommitObjLayerSection(false, sub);
+	PW(s_pw.tkCommit[4] += svcGetSystemTick() - pwT1);
 }
 
 
