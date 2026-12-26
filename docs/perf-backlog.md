@@ -302,7 +302,8 @@ Imagem limpa no console. O passo 12 do probe agora DESLIGA a imagem;
 
 ### B8. Walk de BG por linha de tiles
 
-**Estado: feito (2026-12-26), medido só no Azahar.** O walk de um BG
+**Estado: feito (2026-12-26) em dois passos; o primeiro não rendeu no
+console, o segundo falta medir lá.** O walk de um BG
 (`S9xDrawBackgroundHardwarePriority0Inline`, modos 0, 1 e 3) expandia
 `S9xDrawBGFullTileHardwareInline` dentro da função da camada inteira:
 cerca de 140 instruções por tile, a maior parte lendo e gravando na
@@ -318,9 +319,13 @@ palavras de 32 bits; o resto sai por `S9xBgWalkConvert` e
 `S9xBgWalkTexture`, que rodam o código genérico. Contadores num
 registrador só, escritos uma vez por walk (`layerUseMarkN`).
 
-- Fica no caminho antigo: BG com preenchimento de prioridade ativo
-  (`fillWidth != 0`, as fatias entram entre os tiles da linha), mosaico,
-  offset-per-tile (modos 2, 4, 6) e hi-res (5, 6).
+- Fica no caminho antigo: mosaico, offset-per-tile (modos 2, 4, 6) e
+  hi-res (5, 6).
+- BG com as duas prioridades em profundidades diferentes
+  (`fillWidth != 0`, preenchimento de vãos do #70): terceira cópia do
+  corpo da linha, que guarda a corrida de tiles da outra prioridade; a
+  fatia em si é rara e sai por `S9xBgWalkSlice`. As larguras vêm de
+  `source/3dsbgfill.h` (testado no host).
 - `-DBG_WALK_GENERIC` compila o walk antigo; `-DPROBE_PPU_WALK` loga o
   tempo por camada e um hash do que cada walk deixa (vértices,
   contadores, linhas do layer-use). Dois builds que andam os mesmos
@@ -328,8 +333,19 @@ registrador só, escritos uma vez por walk (`layerUseMarkN`).
 
 **Medido (Azahar, represa do MMX3 ZP, parada):** walk de BG1/BG2/BG3 de
 338/570/543 us para 158/289/269; `ppu=` 1461 para 820 us; core 3325
-para 2684 us. No console Old o `ppu=` era 3,85 ms; se cair na mesma
-proporção, 1,7 ms. **Falta medir no console.**
+para 2684 us.
+
+**No console (1eeecc1, modo Old, 268 MHz + L2 e 804 MHz sem L2): nada.**
+`sub=` 2,25 a 2,60 ms contra 2,40 a 2,66 de antes, nos três modos. A
+primeira versão só usava o walk novo com `fillWidth == 0`, e o perfil 3D
+do Jorge para esse jogo tem prioridades do mesmo BG em profundidades
+diferentes (inferido: o tempo não mudou em modo nenhum, nem no que tem
+L2, e a conta de frequência dá 89% do `sub=` proporcional ao relógio;
+não vi o arquivo). As cenas do Azahar não tinham `BGnP1`. Com o segundo
+passo o walk novo roda também nesse caso: cena `mmx3zp-dam-fill`, `ppu=`
+de 1825 (walk antigo) para 977 us; sem preenchimento continua 818. **Falta
+medir no console**; a linha `[perf][walk]` do log diz quantos tiles foram
+por linha, quantos com preenchimento ligado e quantas fatias saíram.
 
 **Validação.** Hash idêntico ao do walk antigo em todas as janelas de
 17 cenas (as 11 de MMX3/ZP, ALttP, DBZ, SMW, Yoshi e SMK, mais boots
@@ -338,6 +354,11 @@ de MMX, F-Zero, DBZ, ALttP, Star Fox e Super Road Blaster, este com
 cena nenhuma:** tiles 16x16, BG de 256 cores, direct colour e variantes
 de paleta do HDMA; esses caminhos reusam o código genérico na parte da
 textura, mas a montagem do tile 16x16 foi copiada e não rodou.
+Preenchimento de vãos: hash idêntico com perfis `BGnP1` nos dois
+sentidos (prioridade 1 à frente e atrás) em ALttP (46 e 47 fatias por
+quadro, larguras de 3 a 14 px), MMX3 (29), Mega Man X, e sem fatia na
+represa, SMW, Yoshi, DBZ e SMK. O A/B pegou um contador errado na
+primeira versão (`bgWalkSliced` só conta fatia mais estreita que 8 px).
 
 **O que sobra no `ppu=`:** cerca de 60 instruções por tile. O passo
 seguinte seria não refazer o walk quando o BG não mudou (lista de

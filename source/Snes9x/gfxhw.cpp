@@ -680,6 +680,7 @@ inline void __attribute__((always_inline)) S9xCommitLayerSection(bool reuseVerti
 			g_probeWalkSliced += GPU3DSExt.bgWalkSliced;
 		}
 #endif
+		GPU3DSExt.walkSlices += GPU3DSExt.bgWalkSliced;
 		GPU3DSExt.bgWalkTiles = GPU3DSExt.bgWalkOpaque = GPU3DSExt.bgWalkBlank = GPU3DSExt.bgWalkSliced = 0;
 	}
 #ifdef PROBE_PPU_WALK
@@ -728,6 +729,7 @@ inline void __attribute__((always_inline)) S9xCommitMode7LayerSection(bool reuse
 // dispatch macros name the BG before walking it; the tile inlines mark
 // its priority; sprites and Mode 7 mark themselves.
 #include "3dslayeruse.h"
+#include "3dsbgfill.h"
 static LayerUse s_layerUse;
 static int s_layerUseBg = 0;
 
@@ -916,6 +918,7 @@ inline void __attribute__((always_inline)) S9xDrawBGFullTileHardwareInline (
 	int32 sliceX0 = 0, int32 sliceX1 = 8)
 {
 	layerUseMark(&s_layerUse, s_layerUseBg, prio);
+	GPU3DSExt.walkOtherTiles++;
 	PW(s_pw.calls[s_layerUseBg & 3]++);
     uint32 TileAddr = BG.TileAddress + ((snesTile & 0x3ff) << tileShift);
 
@@ -1008,8 +1011,10 @@ inline void __attribute__((always_inline)) S9xDrawBGFullTileHardwareInline (
 // path's: -DBG_WALK_GENERIC compiles the walk the old way and
 // -DPROBE_PPU_WALK logs a hash of what a walk leaves, to compare the two.
 //
-// A walk with priority-gap slices (fillWidth) keeps the generic path:
-// its slices go between the tiles of the row.
+// A walk with priority-gap slices (fillWidth: the BG's two priorities at
+// different depths) takes a third copy of the row, which also keeps the
+// run of tiles the slices depend on; a slice itself is rare and leaves
+// through S9xBgWalkSlice.
 //-------------------------------------------------------------------
 struct SBgRow
 {
@@ -1021,6 +1026,8 @@ struct SBgRow
 	uint32		variantPals;	// bit p: tiles of palette p take the HDMA variant path
 	int			startPalette;
 	int			hiShift;		// 1 when the screen is 512 wide
+	int			fillWidth;		// priority-gap fill (issue #70): pixels to close, 0 = none
+	int			fillPrio;		// ...and the priority whose tiles are extended
 	bool		variantPossible;
 
 	// the row
@@ -1040,6 +1047,8 @@ struct SBgRow
 	uint32		walkedP1;		// ...of them, priority 1
 	uint32		blank;			// tiles skipped as blank
 	uint32		opaque;			// tiles emitted with no transparent pixel
+	uint32		sliceCalls;		// gap slices asked for, blank or not (counted in walked too)
+	uint32		sliced;			// ...of them, emitted narrower than a tile
 };
 
 typedef void (*SBgRowFn)(SBgRow *row);
@@ -1081,16 +1090,63 @@ static __attribute__((noinline)) int S9xBgWalkTexture(
 		paletteShift, paletteMask, startPalette, directColourMode, variantPossible);
 }
 
+// A priority-gap slice (issue #70): columns sliceX0..sliceX1 of a tile of
+// the fill priority, drawn at x (already scaled for a 512-wide screen)
+// over a neighbour of the other priority. The generic path's steps for a
+// slice, with the row's values; returns the next vertex.
+static __attribute__((noinline)) SBgWalkWord *S9xBgWalkSlice(
+	SBgRow *row, SBgWalkWord *v, int32 modifiedTile, uint32 x, int32 sliceX0, int32 sliceX1,
+	int tileShift, int paletteShift, int paletteMask, bool directColourMode)
+{
+	row->sliceCalls++;
+
+	uint32 TileAddr = row->tileAddress + ((modifiedTile & 0x3ff) << tileShift);
+	TileAddr &= 0xff00ffff;
+	const uint32 TileNumber = TileAddr >> tileShift;
+	const uint32 tileAddrDiv8 = TileAddr >> 3;
+	uint8 *pCache = &row->buffer[TileNumber << 6];
+
+	uint32 state = row->buffered[TileNumber];
+	if (state == 0)
+		state = S9xBgWalkConvert(row->buffered, TileNumber, pCache, TileAddr);
+	if (state == BLANK_TILE)
+		return v;
+
+	// a full-width extension is a whole tile to the walk's totals, as in
+	// the generic path
+	if (sliceX0 != 0 || sliceX1 != 8)
+		row->sliced++;
+	if (state == OPAQUE_TILE)
+		row->opaque++;
+
+	const uint32 texturePos = (uint32)S9xResolveBGTileTexture(
+		tileAddrDiv8, modifiedTile, pCache,
+		paletteShift, paletteMask, row->startPalette, directColourMode, row->variantPossible);
+	const uint32 z = ((modifiedTile & (H_FLIP | V_FLIP)) + texturePos) & 0xffff;
+
+	const uint32 y0 = (uint32)(row->fillPrio == 0 ? row->y0P0 : row->y0P1);
+	const uint32 x0 = x + ((uint32)sliceX0 << row->hiShift);
+	const uint32 x1 = x + ((uint32)sliceX1 << row->hiShift);
+
+	v[0] = (x0 & 0xffff) | (y0 << 16);								// x0, y0
+	v[1] = z | ((uint32)sliceX0 << 16);								// z, tx0
+	v[2] = ((uint32)row->ty0 & 0xffff) | (x1 << 16);				// ty0, x1
+	v[3] = ((y0 + (uint32)row->lines) & 0xffff) | (z << 16);		// y1, z
+	v[4] = (uint32)sliceX1 | ((uint32)row->ty1 << 16);				// tx1, ty1
+	return v + 5;
+}
+
 // One row. anyVariantPal is whether the walk has a palette that HDMA
-// changes down the frame (row->variantPals): a constant in each of the
-// two copies S9xBgWalkRow chooses between, so the usual copy does not
-// test for it on every tile.
+// changes down the frame (row->variantPals), fill whether it closes
+// priority gaps (row->fillWidth): constants in each of the copies
+// S9xBgWalkRow chooses between, so the usual copy tests for neither on
+// every tile.
 //
 // A tile is two 10-byte vertices, (x0, y0, z, 0, ty0) and (x1, y1, z, 8,
 // ty1), all 16 bits: stored here as five 32-bit words, of which the parts
 // that only depend on the row are made before the loop.
 template <int tileSize, int tileShift, int paletteShift, int paletteMask, bool directColourMode>
-static inline __attribute__((always_inline)) void S9xBgWalkRowBody(SBgRow *row, const bool anyVariantPal)
+static inline __attribute__((always_inline)) void S9xBgWalkRowBody(SBgRow *row, const bool anyVariantPal, const bool fill)
 {
 	const uint32 tileAddress = row->tileAddress;
 	uint8 *const buffered = row->buffered;
@@ -1116,6 +1172,16 @@ static inline __attribute__((always_inline)) void S9xBgWalkRowBody(SBgRow *row, 
 	// priority-1 tiles in bits 0-7, opaque tiles in bits 8-15. The blank
 	// ones are those that left no vertices.
 	uint32 counts = 0;
+
+	// priority-gap fill, as the generic path keeps it along a row: the
+	// last tile of the fill priority, the cells it may still extend into
+	// ahead of it, and the run of other-priority cells since
+	const uint32 fillPrio = fill ? (uint32)row->fillPrio : 0;
+	const int fillWidth = fill ? row->fillWidth : 0;
+	const uint32 sliceCalls0 = fill ? row->sliceCalls : 0;
+	int32 fillTile = 0;
+	int fillForward = 0;
+	int otherRun = 0;
 
 	// the entry is usable as it is when it has a position, its palette is
 	// not one HDMA changes down the frame and it was decoded with the
@@ -1182,6 +1248,41 @@ static inline __attribute__((always_inline)) void S9xBgWalkRowBody(SBgRow *row, 
 			v += 5;
 		}
 
+		if (fill)
+		{
+			if (tpriority == fillPrio)
+			{
+				// extend back over the other-priority cells just passed
+				if (__builtin_expect(otherRun != 0, 0))
+					for (int back = 1; back <= otherRun; back++)
+					{
+						const int width = bgFillBackWidth(fillWidth, back);
+						if (width == 0)
+							break;
+						v = S9xBgWalkSlice(row, v, modifiedTile, x - (uint32)back * xStep, 8 - width, 8,
+							tileShift, paletteShift, paletteMask, directColourMode);
+					}
+
+				fillTile = modifiedTile;
+				fillForward = bgFillCells(fillWidth);
+				otherRun = 0;
+			}
+			else
+			{
+				// extend the last fill-priority tile forward into this run
+				// (fillForward is only ever set along with fillTile)
+				if (__builtin_expect(fillForward > 0, 0))
+				{
+					const int width = bgFillForwardWidth(fillWidth, otherRun);
+					v = S9xBgWalkSlice(row, v, fillTile, x, 0, width,
+						tileShift, paletteShift, paletteMask, directColourMode);
+					fillForward--;
+				}
+
+				otherRun++;
+			}
+		}
+
 		if (tileSize == 8)
 		{
 			t++;
@@ -1202,29 +1303,39 @@ static inline __attribute__((always_inline)) void S9xBgWalkRowBody(SBgRow *row, 
 		}
 	}
 
+	// a slice counts as one more tile walked, of the fill priority
 	const uint32 emitted = (uint32)(v - (SBgWalkWord *)row->v) / 5;
+	const uint32 walked = (uint32)row->tiles + (fill ? row->sliceCalls - sliceCalls0 : 0);
 
 	row->v = (STileVertex *)v;
-	row->walked += row->tiles;
-	row->walkedP1 += counts & 0xff;
-	row->blank += row->tiles - emitted;
+	row->walked += walked;
+	row->walkedP1 += (counts & 0xff) + (fillPrio ? walked - (uint32)row->tiles : 0);
+	row->blank += walked - emitted;
 	row->opaque += counts >> 8;
 }
 
 template <int tileSize, int tileShift, int paletteShift, int paletteMask, bool directColourMode>
 static __attribute__((noinline)) void S9xBgWalkRow(SBgRow *row)
 {
-	if (__builtin_expect(row->variantPals != 0, 0))
-		S9xBgWalkRowBody<tileSize, tileShift, paletteShift, paletteMask, directColourMode>(row, true);
+	// (the gap-fill copy is one for both kinds of palette: it tests the
+	// HDMA variant bit on every tile)
+	if (row->fillWidth != 0)
+		S9xBgWalkRowBody<tileSize, tileShift, paletteShift, paletteMask, directColourMode>(row, true, true);
+	else if (__builtin_expect(row->variantPals != 0, 0))
+		S9xBgWalkRowBody<tileSize, tileShift, paletteShift, paletteMask, directColourMode>(row, true, false);
 	else
-		S9xBgWalkRowBody<tileSize, tileShift, paletteShift, paletteMask, directColourMode>(row, false);
+		S9xBgWalkRowBody<tileSize, tileShift, paletteShift, paletteMask, directColourMode>(row, false, false);
 }
 
 // the walk's constants and zeroed totals
 static inline __attribute__((always_inline)) void S9xBgWalkBegin(
-	SBgRow *row, int paletteShift, int paletteMask, int startPalette, bool directColourMode, bool variantPossible)
+	SBgRow *row, int paletteShift, int paletteMask, int startPalette, bool directColourMode, bool variantPossible,
+	int fillWidth, int fillPrio)
 {
 	const SVertexList *list = &GPU3DS.vertices[VBO_SCENE_TILE];
+
+	row->fillWidth = fillWidth;
+	row->fillPrio = fillPrio;
 
 	row->tileAddress = BG.TileAddress;
 	row->buffer = BG.Buffer;
@@ -1252,6 +1363,7 @@ static inline __attribute__((always_inline)) void S9xBgWalkBegin(
 
 	row->v = (STileVertex *) list->data + list->from + list->count;
 	row->walked = row->walkedP1 = row->blank = row->opaque = 0;
+	row->sliceCalls = row->sliced = 0;
 }
 
 // the totals out: the vertex list's count, the walk counters, the layer-use rows
@@ -1263,6 +1375,10 @@ static inline __attribute__((always_inline)) void S9xBgWalkEnd(SBgRow *row)
 	GPU3DSExt.bgWalkTiles += row->walked - row->blank;
 	GPU3DSExt.bgWalkOpaque += row->opaque;
 	GPU3DSExt.bgWalkBlank += row->blank;
+	GPU3DSExt.bgWalkSliced += row->sliced;
+	GPU3DSExt.walkRowTiles += row->walked;
+	if (row->fillWidth != 0)
+		GPU3DSExt.walkFillTiles += row->walked;
 	layerUseMarkN(&s_layerUse, s_layerUseBg, 0, row->walked - row->walkedP1);
 	layerUseMarkN(&s_layerUse, s_layerUseBg, 1, row->walkedP1);
 	PW(s_pw.calls[s_layerUseBg & 3] += row->walked; s_pw.blank[s_layerUseBg & 3] += row->blank; s_pw.lean[s_layerUseBg & 3]++);
@@ -1282,6 +1398,7 @@ inline void __attribute__((always_inline)) S9xDrawHiresBGFullTileHardwareInline 
 	int32 sliceX0 = 0, int32 sliceX1 = 8)
 {
 	layerUseMark(&s_layerUse, s_layerUseBg, prio);
+	GPU3DSExt.walkOtherTiles++;
     uint32 TileAddr = BG.TileAddress + ((snesTile & 0x3ff) << tileShift);
 
 	// Bug fix: overflow in Dragon Ball Budoten 3 
@@ -2075,16 +2192,16 @@ inline void __attribute__((always_inline)) S9xDrawBackgroundHardwarePriority0Inl
 		OffsetShift = 3;
     }
 
-	// a walk with no priority-gap slices goes row by row through walkRow
-	// (S9xBgWalkRow); with slices, or with -DBG_WALK_GENERIC, tile by tile below
+	// the walk goes row by row through walkRow (S9xBgWalkRow); with
+	// -DBG_WALK_GENERIC, tile by tile below
 #ifndef BG_WALK_GENERIC
-	const bool rowWalk = fillWidth == 0;
+	const bool rowWalk = true;
 #else
 	const bool rowWalk = false;
 #endif
 	SBgRow row;
 	if (rowWalk)
-		S9xBgWalkBegin(&row, paletteShift, paletteMask, startPalette, directColourMode, variantPossible);
+		S9xBgWalkBegin(&row, paletteShift, paletteMask, startPalette, directColourMode, variantPossible, fillWidth, fillPrio);
 
     for (uint32 Y = LayerRender.startY[bg]; Y <= GFX.EndY; Y += Lines)
     {

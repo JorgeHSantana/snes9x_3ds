@@ -1,0 +1,22 @@
+{
+  "title": "ALTTP MSU transition with the BGs' two priorities at different depths, priority 1 behind: about 47 priority-gap slices a frame, widths 9, 14 and 3 (one and two cells). Walk coverage: -DPROBE_PPU_WALK hash against a -DBG_WALK_GENERIC build",
+  "rom": "sdmc:/snes/zelda_msu/alttp_msu.sfc",
+  "state": "states/alttp-transition.frz",
+  "wait": 26,
+  "settings": {
+    "GameScreen": "0",
+    "LogFileEnabled": "1",
+    "UpdateAutoCheck": "0",
+    "AutoSaveLoad": "0",
+    "RewindEnabled": "1"
+  },
+  "log_expect": [
+    "ROM loaded: THE LEGEND OF ZELDA"
+  ],
+  "stereo3d": [
+    {
+      "file": "THE LEGEND OF ZELDA",
+      "content": "BG1=0\nBG2=-2\nBG3=1\nBG4=0\nOBJ=0\nFADE=0\nHAZE=0\nBLUR=0\nFOCUSBACK=-1\nFOCUSFRONT=1\nEDGEMODE=2\nBG1P1=-9\nBG2P1=-14\nBG3P1=-3"
+    }
+  ]
+}

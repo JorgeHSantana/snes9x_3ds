@@ -247,6 +247,8 @@ typedef struct
     u32             bgOpaque[4];     // ...and how many of them had no transparent pixel
     u32             bgTilesLast[4], bgOpaqueLast[4];   // the last frame's, for the probe step line
     u32             bgWalkTiles, bgWalkOpaque, bgWalkBlank, bgWalkSliced;   // one BG walk's counts (reset at its commit)
+    u32             walkRowTiles, walkOtherTiles, walkSlices;   // the perf window's BG tiles by walk (row at a time / tile by tile) and its gap slices
+    u32             walkFillTiles;   // ...of the row walk's, those of a BG that closes priority gaps
     u32             culledTiles, culledTilesLast, culledTilesWin;
     OcclWindow      winSec[64];      // the window sections drawn into the stencil this frame (window cull)
     int             winSecCount;     // ...how many, -1 when more than fit (no window cull then)

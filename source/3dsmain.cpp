@@ -4611,6 +4611,14 @@ void emulatorLoop()
                         (unsigned)(s_splitCore[0] / nd / TPU), (unsigned)(s_splitDraw[0] / nd / TPU),
                         s_splitN[1], (int)(s_splitLoad[1] / ns * 100 / TPF), (int)(s_splitMax[1] * 100 / TPF), s_splitOver[1],
                         (unsigned)(s_splitCore[1] / ns / TPU), (unsigned)(s_splitDraw[1] / ns / TPU));
+                    // which BG walk the drawn frames took (gfxhw.cpp): a row at
+                    // a time, or tile by tile (offset-per-tile, hi-res; a
+                    // mosaic layer is in neither). gap fill= are the row
+                    // walk's tiles of a BG whose two priorities sit at
+                    // different depths, slices= what it drew to close the gaps
+                    log3dsWrite("[perf][walk] BG tiles a drawn frame: by row=%u (gap fill=%u slices=%u) tile by tile=%u",
+                        (unsigned)(GPU3DSExt.walkRowTiles / nd), (unsigned)(GPU3DSExt.walkFillTiles / nd), (unsigned)(GPU3DSExt.walkSlices / nd), (unsigned)(GPU3DSExt.walkOtherTiles / nd));
+                    GPU3DSExt.walkRowTiles = GPU3DSExt.walkOtherTiles = GPU3DSExt.walkSlices = GPU3DSExt.walkFillTiles = 0;
                     // where the mid-frame splits' time goes: the cache flush calls
                     // (count, time, bytes), the tile atlas's dirty range among
                     // them, and C3D_FrameSplit itself. Per frame of the window
