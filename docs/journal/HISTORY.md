@@ -44,6 +44,17 @@ Upstream (matbo87) history ends at v1.61 — see CHANGELOG.md. The fork's own li
   appearance-only invalidation, snapshot workspace (#78, #79); crash
   fixes (post-update exit, caching indicator on an empty list); dead
   ground-sprite code and the redundant Mode 7 Depth Mode removed.
+* **Stable v2.7.2 (2026-12-26)** — Old 3DS performance, closed before the
+  work on the SNES core starts. The idle-loop skip acts with an IRQ
+  pending behind the I flag and the SPC700 sleeps while its program only
+  waits (Megaman X3). On the graphics side of the drawn frame: cache
+  flushes straight to the kernel (57 us a call against 115), the glow's
+  scratch vertices reused, the per-tile cull loop in whole numbers with
+  a per-row window map (1.33 to 0.57 ms an eye). Megaman X3 Zero Project
+  dam, New 3DS in Old mode: about 274 frames drawn of 300 against 188.
+  `[perf][flush]` and `[perf][eye]` log lines; a freeze that ends by
+  itself keeps its log. Open: #91 (MSU-1 freezes for seconds and comes
+  back), cause unknown.
 * **Stable v2.7.1 (2026-11-12)** — Follow-up to the performance release,
   again from console logs. Fix for a whole-console freeze (a split
   command list stayed in the CPU cache), found by a new stall watchdog;
@@ -206,3 +217,4 @@ and pending hardware evidence. These deliveries do not close #78/#79/#63.
 | 88 | 3D: perfil de cena por modelo (New / Old) | ABERTA | fallback para perfil sem modelo; critério pelo clock efetivo, não pelo modelo; depois do bloom e do #86 |
 | 90 | Widescreen hack: BGs e Mode 7 até 373 px | ABERTA | desenho opt-in por jogo, limitações do bsnes-hd; decidir antes/depois da estável |
 | 89 | 3D: sombra "sempre" (tudo atrás) ou só na camada anterior | ABERTA | modo "sempre" = uma passada com depth LESS no plano do caster; picker Shadow Lands On |
+| 91 | MSU-1: o jogo congela por segundos e volta sozinho | ABERTA | visto na nightly 84c202d em modo New (2 vezes, 11,7 s e 3,6 s); só o registro do vigia sobrou: main dentro do core, mixer esperando a trava; causa desconhecida; esperar o log de uma build a partir de 6856f3a |

@@ -75,8 +75,13 @@ jobs:
           MINOR=$(sed -n 's/^APP_VERSION_MINOR *= *//p' resources/AppInfo)
           MICRO=$(sed -n 's/^APP_VERSION_MICRO *= *//p' resources/AppInfo)
           VER="$MAJOR.$MINOR"; [ "$MICRO" != "0" ] && VER="$VER.$MICRO"
-          # release notes = the CHANGELOG's Unreleased section
+          # release notes = the CHANGELOG's Unreleased section; once the
+          # release is closed that section is empty and the notes are the
+          # "## Stable v<VER> (date)" section instead
           awk '/^## Unreleased/{f=1;next}/^## /{f=0}f' CHANGELOG.md > /tmp/notes.md
+          if ! grep -q '[^[:space:]]' /tmp/notes.md; then
+            awk -v h="## Stable v$VER " 'index($0,h)==1{f=1;next}/^## /{f=0}f' CHANGELOG.md > /tmp/notes.md
+          fi
           gh release create "$TAG" \
             output/snes9x_3ds.cia output/snes9x_3ds.3dsx output/snes9x_3ds.elf \
             --latest \

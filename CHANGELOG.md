@@ -3,6 +3,8 @@ Notable changes to this project will be documented in this file.
 
 ## Unreleased (nightly)
 
+## Stable v2.7.2 (2026-12-26)
+
 ### Performance
 
 - The idle-loop skip now also acts when an IRQ is pending behind the I flag. Megaman X3 (and the Zero Project hack) waits for its NMI in a two-instruction loop with an unacknowledged IRQ masked by SEI, and the skip refused to act for as long as the pending bit was set: in the dam scene that loop was 61% of the 65816 instructions of a frame (13.7k a frame, now 6.4k, counted in Azahar). An IRQ the CPU would actually take still blocks the skip, as does a due NMI. Console time not measured yet.
