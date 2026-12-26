@@ -48,6 +48,7 @@ extern uint32 g_apuSleeps;   // apu.cpp: SPC700 sleeps on a proven fixed point
 #include "3dsui_notif.h"
 #include "gpu_probe.h"
 #include "effects_quality.h"
+#include "cpu_mode.h"
 
 // -DPROBE_GPU_STEP=N holds step N's mask from boot (Azahar: that the step
 // draws and survives, not what it costs)
@@ -350,17 +351,25 @@ bool confirmDialog(SMenuTab& dialogTab, bool& isDialog, int& currentMenuTab, std
     return result == 0;
 }
 
-// 3DS Mode (issue #16): New = 804 MHz + L2 cache, Old = 268 MHz without.
-// PTMSYSM drives both bits explicitly; osSetSpeedupEnable is the fallback.
+// 3DS Mode (issue #16): New = 804 MHz + L2 cache, Old = 268 MHz without,
+// and two test modes with one switch each (cpu_mode.h). PTMSYSM drives both
+// bits explicitly; osSetSpeedupEnable is the fallback, and since it cannot
+// split them the setting is rewritten to the mode that is really in force.
 static void apply3dsMode(int mode)
 {
     if (!settings3DS.isNew3DS) return;
+    mode = cpu_mode_clamp(mode);
+    bool exact = false;
     if (R_SUCCEEDED(ptmSysmInit())) {
-        PTMSYSM_ConfigureNew3DSCPU(mode != 0 ? 3 : 0);   // bit0 clock, bit1 L2
+        exact = R_SUCCEEDED(PTMSYSM_ConfigureNew3DSCPU(cpu_mode_ptm_bits(mode)));
         ptmSysmExit();
-    } else {
-        osSetSpeedupEnable(mode != 0);
     }
+    if (!exact) {
+        mode = cpu_mode_fallback(mode);
+        osSetSpeedupEnable(mode == CPU_MODE_NEW);
+    }
+    settings3DS.Overclock = mode;
+    log3dsWrite("[cpu] %s%s", cpu_mode_label(mode), exact ? "" : " (ptm:sysm unavailable)");
 }
 
 static void menuCheckForUpdates(std::vector<SMenuTab>& menuTabs, int& currentMenuTab);
@@ -589,8 +598,8 @@ void makeEmulatorMenu(std::vector<SMenuItem>& items, std::vector<SMenuTab>& menu
     // hardware has nothing to configure, so the option only shows on New.
     if (settings3DS.isNew3DS) {
         AddMenuPicker(items, "  3DS Mode"_s,
-            "New: 804 MHz CPU + L2 cache - full speed\n(recommended). Old: 268 MHz, no L2 - useful\nto preview how a game runs on an Old 3DS."_s,
-            makePickerOptions({"Old 3DS (268 MHz)", "New 3DS (804 MHz + L2)"}), settings3DS.Overclock, DIALOG_TYPE_INFO, true,
+            "New: 804 MHz CPU + L2 cache - full speed\n(recommended). Old: 268 MHz, no L2 - useful\nto preview how a game runs on an Old 3DS.\nTest: one switch each, for performance logs."_s,
+            makePickerOptions({"Old 3DS (268 MHz)", "New 3DS (804 MHz + L2)", "Test: 268 MHz + L2", "Test: 804 MHz, no L2"}), settings3DS.Overclock, DIALOG_TYPE_INFO, true,
             []( int val ) {
                 if (CheckAndUpdate(settings3DS.Overclock, val))
                     apply3dsMode(val);
@@ -3095,7 +3104,7 @@ bool settingsReadWriteFullListGlobal(bool writeMode)
     config3dsReadWriteEnum(stream, writeMode, "UseGlobalEmuControlKeys=%d\n", &settings3DS.UseGlobalEmuControlKeys, 0, 1);
 
     config3dsReadWriteEnum(stream, writeMode, "ShowFPS=%d\n", &settings3DS.ShowFPS, 0, 1);
-    config3dsReadWriteEnum(stream, writeMode, "Overclock=%d\n", &settings3DS.Overclock, 0, 1);
+    config3dsReadWriteEnum(stream, writeMode, "Overclock=%d\n", &settings3DS.Overclock, 0, CPU_MODES - 1);
     config3dsReadWriteEnum(stream, writeMode, "RewindCountdown=%d\n", &settings3DS.RewindCountdown, 0, 3);
     config3dsReadWriteEnum(stream, writeMode, "RewindEnabled=%d\n", &settings3DS.RewindEnabled, 0, 1);
     config3dsReadWriteEnum(stream, writeMode, "RewindMaxWindow=%d\n", &settings3DS.RewindMaxWindow, 0, 2);
@@ -4826,6 +4835,9 @@ int main()
     if (!emulatorInitialize()) {
         return emulatorFinalize();
     }
+    // the log opened after the mode was applied: say which one this session runs in
+    if (settings3DS.isNew3DS)
+        log3dsWrite("[cpu] %s", cpu_mode_label(settings3DS.Overclock));
 
     // msu1 diagnostics feed the session log whenever logging is enabled
     // (log3dsWrite is a no-op otherwise) — menu boots included, not just autoboot.

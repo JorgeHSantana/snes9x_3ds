@@ -15,6 +15,7 @@
 #include "3dsupdater.h"
 #include "github_env.h"
 #include "github_report.h"
+#include "cpu_mode.h"
 #include "log_blackbox.h"
 #include "3dsimpl.h"
 #include "png_utils.h"
@@ -62,7 +63,7 @@ static const char* modelName()
 static const char* clockMode()
 {
     if (!settings3DS.isNew3DS) return "268 MHz (Old hardware)";
-    return settings3DS.Overclock ? "New mode (804 MHz + L2)" : "Old mode (268 MHz, no L2)";
+    return cpu_mode_label(settings3DS.Overclock);
 }
 
 // newest *.dmp by modification time; false when none

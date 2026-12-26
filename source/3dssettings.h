@@ -180,7 +180,7 @@ typedef struct {
     int                 SecondScreenBgOpacity;
 
     bool                ShowFPS;
-    int                 Overclock;            // New 3DS clock: 0 = 268MHz (Old 3DS speed), 1 = 804MHz
+    int                 Overclock;            // 3DS Mode, a CPU_MODE_* of cpu_mode.h: 0 = Old, 1 = New, 2 and 3 = test modes
     int                 RewindCountdown;      // timeline resume countdown: 0 off, 1 250ms, 2 500ms, 3 1s
     int                 RewindEnabled;        // 0 = no captures, no RAM; 1 = recording on (menu + hotkey)
     int                 RewindMaxWindow;      // history ceiling: 0 = 30s, 1 = 1min, 2 = maximum
