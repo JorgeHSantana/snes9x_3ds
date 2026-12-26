@@ -750,6 +750,18 @@ IRQ perdido).
 **Ganho / risco.** 3 instruções por opcode: cerca de 0,2 ms. Risco médio,
 falha silenciosa (interrupção atrasada). Só depois de E1 a E3.
 
+**Feito (2026-12-26).** `CPU.EventLimit` e `S9xSetEventLimit()` em
+`cpuexec.h`; chamado em `S9xReschedule`, `CLEAR_IRQ_SOURCE`, `S9xSetIRQ`,
+nas escritas de `NextEvent` do HTimer e no NMI ligado por $4200 em
+`ppu.cpp`, no STP, depois de `S9xHandleFlags` e na entrada de
+`S9xMainLoop` (cobre reset e estado carregado entre quadros). Laço: 11
+para 8 instruções por opcode, 5 para 4 loads. O laço com SA-1 ficou como
+era. Feito antes do E3 porque não depende dele. Conferência: o build
+`-DPROBE_CORE_HIST` compara o campo com o que ele deveria ser a cada
+opcode (`limit checked N times, out of date 0`) e imprime hash da RAM e
+dos registradores do 65816 por janela. Azahar, represa: `cpu=` 1915 para
+1865 us (2,6%; 2,1 ticks por opcode). Console: não medido.
+
 ### E5. Custo fixo do laço do SPC700
 
 **Estratégia.** No `EXECUTE_ONE_APU_OPCODE`: ler o byte do opcode uma vez;

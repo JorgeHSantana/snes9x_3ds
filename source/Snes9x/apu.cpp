@@ -948,6 +948,7 @@ inline void S9xIncrementAPUTimers()
 
 #ifdef PROBE_CORE
 #include "3dslog.h"
+#include "memmap.h"
 #include <stdlib.h>
 
 SProbeCore g_probeCore;
@@ -1004,6 +1005,22 @@ void probeCoreReport(unsigned frames)
 	log3dsWrite("[perf][hist] taken branches %u: no mark %u, mark far %u, interrupt due %u (flags %x: nmi %u, irq %u), skipped %u (%u with a masked irq pending)",
 		(unsigned)g_probeCore.sdCalls, (unsigned)g_probeCore.sdNoMark, (unsigned)g_probeCore.sdFar,
 		(unsigned)g_probeCore.sdFlags, (unsigned)g_probeCore.sdFlagsOr, (unsigned)g_probeCore.sdNmi, (unsigned)g_probeCore.sdIrqOpen, (unsigned)g_probeCore.sdTaken, (unsigned)g_probeCore.sdIrqMasked);
+	log3dsWrite("[perf][hist] per frame, opcodes that left for the flags: %u (nmi countdown %u, irq countdown %u, irq masked %u, irq taken %u, other %u)",
+		(unsigned)(g_probeCore.flagOps / frames), (unsigned)(g_probeCore.flagNmi / frames), (unsigned)(g_probeCore.flagIrqCount / frames),
+		(unsigned)(g_probeCore.flagIrqMasked / frames), (unsigned)(g_probeCore.flagIrqTaken / frames), (unsigned)(g_probeCore.flagOther / frames));
+	g_probeCore.flagOps = g_probeCore.flagNmi = g_probeCore.flagIrqCount = g_probeCore.flagIrqMasked = g_probeCore.flagIrqTaken = g_probeCore.flagOther = 0;
+	log3dsWrite("[perf][hist] limit checked %u times, out of date %u", (unsigned)g_probeCore.limitChecks, (unsigned)g_probeCore.limitStale);
+	g_probeCore.limitChecks = g_probeCore.limitStale = 0;
+	// the 65816's side of the same check as the SPC700 hash below: its RAM
+	// and registers, equal between two runs that executed the same thing
+	{
+		u32 h = 2166136261u;
+		for (int i = 0; i < 0x20000; i++) h = (h ^ Memory.RAM[i]) * 16777619u;
+		h = (h ^ Registers.A.W) * 16777619u; h = (h ^ Registers.X.W) * 16777619u; h = (h ^ Registers.Y.W) * 16777619u;
+		h = (h ^ Registers.S.W) * 16777619u; h = (h ^ Registers.D.W) * 16777619u; h = (h ^ Registers.PC) * 16777619u;
+		h = (h ^ (u32)CPU.V_Counter) * 16777619u;
+		log3dsWrite("[perf][hist] cpu ram hash %08x", (unsigned)h);
+	}
 	probeCoreLogTop("cpu", &g_probeCore.cpuHist[0][0], 5 * 256, 5 * 256);   // every entry that ran: the tail decides the hot set
 	probeCoreLogTop("apu", g_probeCore.apuHist, 256, 40);
 	// the SPC700 code that runs at least a tenth as often as its hottest

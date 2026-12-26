@@ -73,11 +73,30 @@ STATIC inline void S9xPackStatus()
 		    (ICPU._Negative & 0x80) | (ICPU._Overflow << 6);
 }
 
+// The main loop's one test per opcode. It has two reasons to leave the
+// straight run of opcodes: a flag is up (an interrupt to count down or
+// take, the end of the frame) or the cycles reached the next line event.
+// CPU.EventLimit is CPU.NextEvent while no flag is up and a value every
+// cycle count reaches while one is, so the loop compares the cycles with
+// it and nothing else. Whatever writes CPU.Flags or CPU.NextEvent while
+// the loop runs calls this afterwards; S9xMainLoop sets it on entry, which
+// covers everything that happens between frames (reset, a state loaded).
+// -DPROBE_CORE_HIST checks it on every opcode ("limit checked").
+#define CPU_EVENT_LIMIT_NOW  (-0x7fffffffL - 1)
+
+STATIC inline void S9xSetEventLimit ()
+{
+    CPU.EventLimit = CPU.Flags ? CPU_EVENT_LIMIT_NOW : CPU.NextEvent;
+}
+
 STATIC inline void CLEAR_IRQ_SOURCE (uint32 M)
 {
     CPU.IRQActive &= ~M;
     if (!CPU.IRQActive)
+    {
 	CPU.Flags &= ~IRQ_PENDING_FLAG;
+	S9xSetEventLimit ();
+    }
 }
 	
 STATIC inline void S9xFixCycles ()
@@ -142,6 +161,7 @@ STATIC inline void S9xReschedule ()
     //printf("NextEvent: %ld\n", max); 
     CPU.NextEvent = max;
     CPU.WhichEvent = which;
+    S9xSetEventLimit ();
 }
 
 #endif

@@ -128,6 +128,7 @@ void S9xUpdateHTimer ()
 					CPU.NextEvent = PPU.HTimerPosition;
 				}
 			}
+			S9xSetEventLimit ();
 		}
 	}
 }
@@ -1744,6 +1745,7 @@ void S9xSetCPU (uint8 byte, uint16 Address)
 				!CPU.NMIActive)
 			{
 				CPU.Flags |= NMI_FLAG;
+				S9xSetEventLimit ();
 				CPU.NMIActive = TRUE;
 				CPU.NMICycleCount = CPU.NMITriggerPoint;
 			}

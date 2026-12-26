@@ -155,6 +155,7 @@ struct SCPUState{
     long   Cycles;
     long   PrevCycles;
     long   NextEvent;
+    long   EventLimit;      // what the main loop compares the cycles with: see S9xSetEventLimit (cpuexec.h)
     long   V_Counter;
     long   MemSpeed;
     long   MemSpeedx2;

@@ -70,8 +70,18 @@ uint32 g_idleSkipCycles = 0;
 			g_probeCore.beqShutdown = Settings.Shutdown; \
 		} \
 	}
+#define PROBE_CPU_FLAGS \
+	{ \
+		g_probeCore.flagOps++; \
+		if (CPU.Flags & NMI_FLAG) g_probeCore.flagNmi++; \
+		else if (!(CPU.Flags & IRQ_PENDING_FLAG)) g_probeCore.flagOther++; \
+		else if (CPU.IRQCycleCount != 0) g_probeCore.flagIrqCount++; \
+		else if (CheckFlag (IRQ)) g_probeCore.flagIrqMasked++; \
+		else g_probeCore.flagIrqTaken++; \
+	}
 #else
 #define PROBE_CPU_HIST
+#define PROBE_CPU_FLAGS
 #endif
 
 #ifdef PROBE_CORE
@@ -216,7 +226,7 @@ CORE_HOT void S9xDoHBlankProcessingWithRegisters()
 	{ \
 		PROBE_CPU_HIST \
 		(*fastOpcodes [*CPU_PC++].S9xOpcode) (); \
-		if (CPU.Flags) goto S9xMainLoop_HandleFlags; \
+		if (CPU.Flags) { PROBE_CPU_FLAGS goto S9xMainLoop_HandleFlags; } \
 	} \
 	else \
 	{ \
@@ -241,6 +251,36 @@ CORE_HOT void S9xDoHBlankProcessingWithRegisters()
 	if (CPU.Flags) goto S9xMainLoop_HandleFlags; 
 
 #endif
+
+// The loop without SA-1: one test per opcode, against CPU.EventLimit
+// (cpuexec.h). S9xMainLoop_Slow sorts out which of the two reasons it was.
+#ifdef PROBE_CORE_HIST
+#define PROBE_EVENT_LIMIT_CHECK \
+	{ g_probeCore.limitChecks++; if (CPU.EventLimit != (CPU.Flags ? CPU_EVENT_LIMIT_NOW : CPU.NextEvent)) g_probeCore.limitStale++; }
+#else
+#define PROBE_EVENT_LIMIT_CHECK
+#endif
+
+#define EXECUTE_ONE_OPCODE_TO_LIMIT \
+	PROBE_EVENT_LIMIT_CHECK \
+	if (CPU_Cycles >= CPU.EventLimit) goto S9xMainLoop_Slow; \
+	CPU_Cycles += CPU.MemSpeed; \
+	PROBE_CPU_HIST \
+	(*fastOpcodes [*CPU_PC++].S9xOpcode) ();
+
+#define EXECUTE_TEN_OPCODES_TO_LIMIT \
+	{ \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+		EXECUTE_ONE_OPCODE_TO_LIMIT \
+	}
 
 #define EXECUTE_TEN_OPCODES(SupportSA1) \
 	{ \
@@ -275,17 +315,34 @@ CORE_HOT void S9xMainLoop (void)
 	fastOpcodes = ICPU.S9xOpcodes;
 #endif
 
+	S9xSetEventLimit ();
+
+	// The order this loop has always had: the line event if it is due, an
+	// opcode, the flags if any is up, and round again. The straight run
+	// does opcodes while neither is the case; S9xMainLoop_Slow does the
+	// flags, and S9xMainLoop_Execute the line event and one opcode that is
+	// not preceded by the test (a flag can stay up for many opcodes: an
+	// IRQ pending behind the I flag).
+S9xMainLoop_Execute:
+	if (CPU_Cycles >= CPU.NextEvent) S9xDoHBlankProcessingWithRegisters();
+	CPU_Cycles += CPU.MemSpeed;
+	PROBE_CPU_HIST
+	(*fastOpcodes [*CPU_PC++].S9xOpcode) ();
+
     for (;;)
     {
-S9xMainLoop_Execute:
-		//EXECUTE_ONE_OPCODE
-		EXECUTE_TEN_OPCODES (false)
-		EXECUTE_TEN_OPCODES (false)
+		EXECUTE_TEN_OPCODES_TO_LIMIT
+		EXECUTE_TEN_OPCODES_TO_LIMIT
 	} 
 
-S9xMainLoop_HandleFlags:
+S9xMainLoop_Slow:
+	if (!CPU.Flags)
+		goto S9xMainLoop_Execute;
+
+	PROBE_CPU_FLAGS
 	// Bug fix: Removed save/load fast registers.
 	S9xHandleFlags(); 
+	S9xSetEventLimit ();
 	DEBUG_OUTPUT
 
 	if (!(CPU.Flags & SCAN_KEYS_FLAG)) 
@@ -382,6 +439,7 @@ void S9xSetIRQ (uint32 source)
 {
     CPU.IRQActive |= source;
     CPU.Flags |= IRQ_PENDING_FLAG;
+    S9xSetEventLimit ();
 
 	// For most games, IRQCycleCount should be set to 3.
 	// But for Mighty Morphin Power Rangers Fighting Edition, we

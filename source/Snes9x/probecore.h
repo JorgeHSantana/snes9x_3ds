@@ -67,6 +67,11 @@ struct SProbeCore
     u32 sdNmi, sdIrqOpen;    // sdFlags split: NMI due, IRQ pending with I clear
     u32 sdIrqMasked;         // skipped with an IRQ pending behind the I flag (part of sdTaken)
     u32 beqHist[4096];       // by PC offset & 0xFFF
+    // opcodes after which the main loop left for S9xHandleFlags, and why:
+    // an NMI counting down, an IRQ counting down, an IRQ ready but masked
+    // by the I flag (nothing to do), an IRQ taken, anything else
+    u32 flagOps, flagNmi, flagIrqCount, flagIrqMasked, flagIrqTaken, flagOther;
+    u32 limitChecks, limitStale;   // the main loop's single test: times made, times CPU.EventLimit was out of date
     u32 apuPcHist[65536];    // SPC700 opcodes by address, cumulative
 #endif
 };

@@ -7298,6 +7298,9 @@ static void __attribute__((cold)) OpDB (void)
 {
     CPU_PC--;
     CPU.Flags |= DEBUG_MODE_FLAG;
+#ifndef SA1_OPCODES
+    S9xSetEventLimit ();
+#endif
 }
 
 // Speed hack
