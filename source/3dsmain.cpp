@@ -50,6 +50,7 @@ extern uint32 g_apuSleeps;   // apu.cpp: SPC700 sleeps on a proven fixed point
 #include "gpu_probe.h"
 #include "effects_quality.h"
 #include "cpu_mode.h"
+#include "3dspmu.h"
 
 // -DPROBE_GPU_STEP=N holds step N's mask from boot (Azahar: that the step
 // draws and survives, not what it costs)
@@ -695,6 +696,27 @@ void makeEmulatorMenu(std::vector<SMenuItem>& items, std::vector<SMenuTab>& menu
     AddMenuCheckbox(items, "  Enable Logging (use when issues occur)"_s, settings3DS.LogFileEnabled,
         []( int val ) { CheckAndUpdateToggle( settings3DS.LogFileEnabled, val ); });
     items.back().PickerDescription = "Creates a session log in 3ds/snes9x_3ds\nfor troubleshooting. Restart the emulator\nafter changing this setting.";
+    // Test switch for performance logs (pmu_profile.h): reads the ARM11's
+    // cache and TLB counters around the SNES core, which takes a routine
+    // run in supervisor mode through Luma3DS. Only offered where Luma3DS
+    // answers, and never saved: off at every start.
+    {
+        u32 lumaVersion = 0;
+        if (pmu3dsAvailable(&lumaVersion)) {
+            AddMenuCheckbox(items, "  Test: CPU cache counters in the log"_s, g_pmuTestOn,
+                [lumaVersion]( int val ) {
+                    if (!CheckAndUpdateToggle( g_pmuTestOn, val )) return;
+                    pmu_profile_window_reset(&g_pmuProf);
+                    if (g_pmuTestOn)
+                        log3dsWrite("[pmu] counters on (Luma3DS %u.%u.%u)", (unsigned)(lumaVersion >> 24), (unsigned)((lumaVersion >> 16) & 0xff), (unsigned)((lumaVersion >> 8) & 0xff));
+                    else {
+                        pmu3dsStop();
+                        log3dsWrite("[pmu] counters off");
+                    }
+                });
+            items.back().PickerDescription = "For performance logs. Reads the processor's\ncache and TLB counters each frame, with a\nroutine that runs in kernel mode (Luma3DS).\nNeeds logging on. Off again at every start.";
+        }
+    }
     // issue #80: only with sd:/3ds/snes9x_3ds/github.env (token + issue URL)
     if (github3dsAvailable()) {
         items.emplace_back([&menuTabs, &currentMenuTab](int val) {
@@ -4681,6 +4703,25 @@ void emulatorLoop()
                             (unsigned)(g_coreProf.reads[k] / n), s_tickReadNs);
                     }
                     core_profile_window_reset(&g_coreProf);
+                }
+                // the processor's counters around the core, with the test
+                // switch on (pmu_profile.h): per frame, each event over the
+                // frames that counted it, its MPCore number in brackets
+                if (g_pmuTestOn) {
+                    static const char *const pmuKindName[PMU_KINDS] = { "drawn", "skipped" };
+                    for (int k = 0; k < PMU_KINDS; k++) {
+                        if (!g_pmuProf.frames[k]) continue;
+                        char line[512];
+                        int at = snprintf(line, sizeof(line), "[perf][pmu] %s frames=%u per frame: cycles=%u",
+                            pmuKindName[k], g_pmuProf.frames[k], pmu_profile_cycles_avg(&g_pmuProf, k));
+                        for (int e = 0; e < PMU_EVENTS && at > 0 && at < (int)sizeof(line); e++) {
+                            if (!g_pmuProf.eventFrames[k][e]) continue;
+                            at += snprintf(line + at, sizeof(line) - at, "%s%s[%02x]=%u", (e & 1) ? " " : " | ",
+                                pmuEvents[e].name, (unsigned)pmuEvents[e].number, pmu_profile_event_avg(&g_pmuProf, k, e));
+                        }
+                        log3dsWrite("%s", line);
+                    }
+                    pmu_profile_window_reset(&g_pmuProf);
                 }
 #ifdef PROBE_CORE
                 probeCoreReport((unsigned)s_frameLoadN);

@@ -45,6 +45,7 @@
 #include "sram_save.h"
 #include "3dssram.h"
 #include "perf_stats.h"
+#include "3dspmu.h"
 #include "probecore.h"
 
 // Compiled shaders
@@ -1125,12 +1126,25 @@ void impl3dsRunOneFrame(bool firstFrame, bool skipDrawingFrame, bool presentDimm
 	// the core's sampled profile is only read from the log's perf lines
 	if (log3dsIsReady())
 		core_profile_begin_frame(&g_coreProf, !skipDrawingFrame);
+	// the processor's counters around the core (pmu_profile.h): only with
+	// the menu's test switch on, and not on a frame the timers sample
+	// (their two thousand trips into the kernel would be what is counted)
+	const bool pmuFrame = g_pmuTestOn && log3dsIsReady() && !g_coreProf.on;
+	if (pmuFrame) {
+		const int pair = pmu_profile_begin(&g_pmuProf, !skipDrawingFrame);
+		pmu3dsStart(pmuEvents[pair * 2].number, pmuEvents[pair * 2 + 1].number);
+	}
 	const u64 coreTick0 = svcGetSystemTick();
 	if (!Settings.SA1)
 		S9xMainLoop();
 	else
 		S9xMainLoopWithSA1();
 	const u64 coreTicks = svcGetSystemTick() - coreTick0;
+	if (pmuFrame) {
+		u32 cycles = 0, count0 = 0, count1 = 0;
+		pmu3dsRead(&cycles, &count0, &count1);
+		pmu_profile_end(&g_pmuProf, cycles, count0, count1);
+	}
 	GPU3DSExt.coreTicks += coreTicks;
 	core_profile_end_frame(&g_coreProf, coreTicks);
 	t3dsStopTimer(TIMER_S9X_MAIN_LOOP);
