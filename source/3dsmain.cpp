@@ -707,9 +707,11 @@ void makeEmulatorMenu(std::vector<SMenuItem>& items, std::vector<SMenuTab>& menu
                 [lumaVersion]( int val ) {
                     if (!CheckAndUpdateToggle( g_pmuTestOn, val )) return;
                     pmu_profile_window_reset(&g_pmuProf);
-                    if (g_pmuTestOn)
+                    pmu_spin_window_reset(&g_pmuSpin);
+                    if (g_pmuTestOn) {
                         log3dsWrite("[pmu] counters on (Luma3DS %u.%u.%u)", (unsigned)(lumaVersion >> 24), (unsigned)((lumaVersion >> 16) & 0xff), (unsigned)((lumaVersion >> 8) & 0xff));
-                    else {
+                        log3dsWrite("[pmu] cache type register %08x", (unsigned)pmu3dsCacheType());
+                    } else {
                         pmu3dsStop();
                         log3dsWrite("[pmu] counters off");
                     }
@@ -4711,7 +4713,7 @@ void emulatorLoop()
                     static const char *const pmuKindName[PMU_KINDS] = { "drawn", "skipped" };
                     for (int k = 0; k < PMU_KINDS; k++) {
                         if (!g_pmuProf.frames[k]) continue;
-                        char line[512];
+                        char line[640];
                         int at = snprintf(line, sizeof(line), "[perf][pmu] %s frames=%u per frame: cycles=%u",
                             pmuKindName[k], g_pmuProf.frames[k], pmu_profile_cycles_avg(&g_pmuProf, k));
                         for (int e = 0; e < PMU_EVENTS && at > 0 && at < (int)sizeof(line); e++) {
@@ -4722,6 +4724,21 @@ void emulatorLoop()
                         log3dsWrite("%s", line);
                     }
                     pmu_profile_window_reset(&g_pmuProf);
+                    // the loop with nothing to miss: what it counted is
+                    // the rest of the processor's (avg/min/max per window)
+                    if (g_pmuSpin.windows) {
+                        char line[384];
+                        int at = snprintf(line, sizeof(line), "[perf][pmu] spin windows=%u own_instr=%u per window: cycles=%u/min %u",
+                            g_pmuSpin.windows, (unsigned)PMU_SPIN_OWN_INSTR, pmu_spin_cycles_avg(&g_pmuSpin), g_pmuSpin.minCycles);
+                        for (int e = 0; e < PMU_SPIN_EVENTS && at > 0 && at < (int)sizeof(line); e++) {
+                            if (!g_pmuSpin.count[e]) continue;
+                            at += snprintf(line + at, sizeof(line) - at, " | %s[%02x]=%u/min %u/max %u",
+                                pmuSpinEvents[e].name, (unsigned)pmuSpinEvents[e].number,
+                                pmu_spin_event_avg(&g_pmuSpin, e), g_pmuSpin.min[e], g_pmuSpin.max[e]);
+                        }
+                        log3dsWrite("%s", line);
+                    }
+                    pmu_spin_window_reset(&g_pmuSpin);
                 }
 #ifdef PROBE_CORE
                 probeCoreReport((unsigned)s_frameLoadN);

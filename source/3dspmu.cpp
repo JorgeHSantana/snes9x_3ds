@@ -1,6 +1,7 @@
 #include "3dspmu.h"
 
 PmuProfile g_pmuProf = {};
+PmuSpin    g_pmuSpin = {};
 bool       g_pmuTestOn = false;
 
 // what the two supervisor-mode routines exchange with the rest: they take
@@ -23,6 +24,15 @@ static s32 pmuKernelRead(void)
     __asm__ volatile("mrc p15, 0, %0, c15, c12, 3" : "=r"(b));
     __asm__ volatile("mrc p15, 0, %0, c15, c12, 1" : "=r"(c));
     s_count0 = a; s_count1 = b; s_cycles = c;
+    return 0;
+}
+
+// CP15 c0, c0, 1: the Cache Type Register (read only)
+static s32 pmuKernelReadCacheType(void)
+{
+    u32 v;
+    __asm__ volatile("mrc p15, 0, %0, c0, c0, 1" : "=r"(v));
+    s_count0 = v;
     return 0;
 }
 
@@ -55,6 +65,19 @@ void pmu3dsRead(u32 *cycles, u32 *count0, u32 *count1)
 {
     pmuCustomBackdoor(pmuKernelRead);
     *cycles = s_cycles; *count0 = s_count0; *count1 = s_count1;
+}
+
+void __attribute__((naked, noinline)) pmu3dsSpin(u32 iterations)
+{
+    __asm__("1: subs r0, r0, #1\n"
+            "bne 1b\n"
+            "bx lr\n");
+}
+
+u32 pmu3dsCacheType(void)
+{
+    pmuCustomBackdoor(pmuKernelReadCacheType);
+    return s_count0;
 }
 
 void pmu3dsStop(void)

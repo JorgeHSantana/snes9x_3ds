@@ -24,7 +24,7 @@
 // The log prints the number beside the name. The "stall" events count
 // cycles, the others occurrences.
 
-enum { PMU_PAIRS = 6, PMU_EVENTS = PMU_PAIRS * 2 };
+enum { PMU_PAIRS = 7, PMU_EVENTS = PMU_PAIRS * 2 };
 enum { PMU_KIND_DRAWN = 0, PMU_KIND_SKIPPED, PMU_KINDS };
 
 struct PmuEvent { unsigned char number; const char *name; };
@@ -43,6 +43,8 @@ static const PmuEvent pmuEvents[PMU_EVENTS] = {
     { 0x04, "dutlb_miss" },       // data MicroTLB misses
     { 0x10, "tlb_miss" },         // main TLB misses (a page table walk)
     { 0x11, "extmem" },           // requests that left the core for memory
+    { 0x05, "branch" },           // branches executed
+    { 0x06, "br_notpred" },       // branches the predictor had no guess for
 };
 
 // the control register for a frame: both events chosen, the three counters
@@ -104,6 +106,95 @@ static inline void pmu_profile_window_reset(PmuProfile *p)
         p->cycles[k] = 0;
         for (int e = 0; e < PMU_EVENTS; e++) { p->eventFrames[k][e] = 0; p->events[k][e] = 0; }
     }
+}
+
+// ---------------------------------------------------------------------------
+// What else runs on the core's processor while a frame is counted.
+//
+// The counters do not know threads: they count whatever the processor runs
+// between the two reads, the kernel's interrupt handlers and the other
+// threads of that processor included. A trace of the core alone, run
+// through a model of the instruction cache (tools/icache-sim), explains a
+// third of the misses the console counts a frame. To tell how much of the
+// rest is not the core's, every PMU_SPIN_PERIOD frames the counters are
+// read around a loop that has nothing to miss: two instructions on one
+// cache line, PMU_SPIN_ITERATIONS times, about as long as a frame of the
+// core in Old 3DS mode. Every miss counted there, and every instruction
+// above PMU_SPIN_OWN_INSTR, belongs to somebody else. The least disturbed
+// window of a report (the minimum) is the cost of the reads themselves.
+
+enum { PMU_SPIN_PERIOD = 64, PMU_SPIN_PAIRS = 2, PMU_SPIN_EVENTS = PMU_SPIN_PAIRS * 2 };
+#define PMU_SPIN_ITERATIONS 800000u
+#define PMU_SPIN_OWN_INSTR  (PMU_SPIN_ITERATIONS * 2u + 1u)   // subs, bne; and the return
+
+static const PmuEvent pmuSpinEvents[PMU_SPIN_EVENTS] = {
+    { 0x08, "instr" },
+    { 0x00, "imiss" },
+    { 0x01, "ifetch_stall_cyc" },
+    { 0x0B, "dread_miss" },
+};
+
+struct PmuSpin {
+    unsigned           frame;                    // never reset: frames seen
+    unsigned           turn;                     // never reset: whose pair is next
+    unsigned char      pair;                     // of the window under way
+    // the report
+    unsigned           windows;
+    unsigned long long cycles;
+    unsigned           minCycles;
+    unsigned           count[PMU_SPIN_EVENTS];
+    unsigned long long sum[PMU_SPIN_EVENTS];
+    unsigned           min[PMU_SPIN_EVENTS];
+    unsigned           max[PMU_SPIN_EVENTS];
+};
+
+// once a frame: true on the frame that spins
+static inline bool pmu_spin_due(PmuSpin *s)
+{
+    return (++s->frame % PMU_SPIN_PERIOD) == 0;
+}
+
+// a window starts: returns the pair to count on it
+static inline int pmu_spin_begin(PmuSpin *s)
+{
+    s->pair = (unsigned char)(s->turn++ % PMU_SPIN_PAIRS);
+    return s->pair;
+}
+
+static inline void pmu_spin_add_event(PmuSpin *s, int e, unsigned v)
+{
+    if (!s->count[e] || v < s->min[e]) s->min[e] = v;
+    if (!s->count[e] || v > s->max[e]) s->max[e] = v;
+    s->count[e]++;
+    s->sum[e] += v;
+}
+
+static inline void pmu_spin_end(PmuSpin *s, unsigned cycles, unsigned count0, unsigned count1)
+{
+    if (!s->windows || cycles < s->minCycles) s->minCycles = cycles;
+    s->windows++;
+    s->cycles += cycles;
+    pmu_spin_add_event(s, s->pair * 2, count0);
+    pmu_spin_add_event(s, s->pair * 2 + 1, count1);
+}
+
+static inline unsigned pmu_spin_cycles_avg(const PmuSpin *s)
+{
+    return s->windows ? (unsigned)(s->cycles / s->windows) : 0;
+}
+
+static inline unsigned pmu_spin_event_avg(const PmuSpin *s, int e)
+{
+    return s->count[e] ? (unsigned)(s->sum[e] / s->count[e]) : 0;
+}
+
+// a report was written: the window starts again (frame and turn go on)
+static inline void pmu_spin_window_reset(PmuSpin *s)
+{
+    s->windows = 0;
+    s->cycles = 0;
+    s->minCycles = 0;
+    for (int e = 0; e < PMU_SPIN_EVENTS; e++) { s->count[e] = 0; s->sum[e] = 0; s->min[e] = 0; s->max[e] = 0; }
 }
 
 #endif

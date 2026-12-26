@@ -12,6 +12,7 @@
 // every start.
 
 extern PmuProfile g_pmuProf;
+extern PmuSpin    g_pmuSpin;
 extern bool       g_pmuTestOn;     // the menu's switch, this session only
 
 // Luma3DS's kernel extension answers (false on a console without it and in
@@ -24,5 +25,9 @@ void pmu3dsStart(unsigned event0, unsigned event1);
 void pmu3dsRead(u32 *cycles, u32 *count0, u32 *count1);
 // counters off
 void pmu3dsStop(void);
+// the loop with nothing to miss (pmu_profile.h): two instructions, this many times
+void pmu3dsSpin(u32 iterations);
+// the processor's Cache Type Register: what its first-level caches are
+u32 pmu3dsCacheType(void);
 
 #endif
