@@ -17,6 +17,16 @@ What the model leaves out: the kernel, the interrupts and the other threads
 that share the cache on the console, so its count is a floor. The cache
 starts empty: a frame has some thirty times more misses than the cache has
 lines, the start does not show.
+
+What the console said of the model (probes of 2026-12-27, code whose misses
+were known beforehand, docs/journal): the counter counts one a line fetched
+and a fetch costs 40 to 45 cycles with no L2; going round six lines of a
+set, 68% of the fetches of the later rounds miss, which is what "random"
+gives here and not the 100% of a pointer a set ("round-robin", although the
+Control Register's RR bit is set), so the list by function uses random. And
+the fetch runs three instructions past a taken branch that was not
+predicted: when those cross into the next line, that line is fetched too.
+On the dam that is 5 to 15% more fetches, not modelled here.
 """
 import argparse, bisect, collections, json, os, random, struct
 
@@ -159,7 +169,7 @@ def main():
         print("          16 KB with no sets (512 lines, lru): %d | 32 KB 4-way lru: %d | 64 KB: %d" %
               (misses(ent, "lru", ways=512), misses(ent, "lru", kb=32), misses(ent, "lru", kb=64)))
 
-        c = Cache("rr")
+        c = Cache("random")
         by_func, lines_by_func, instr_by_func = collections.Counter(), collections.defaultdict(set), collections.Counter()
         for pc in fr:
             instr_by_func[syms.find(pc)[0]] += 1
@@ -168,7 +178,7 @@ def main():
             lines_by_func[name].add(pc >> LINE_SHIFT)
             if c.touch(pc >> LINE_SHIFT):
                 by_func[name] += 1
-        print(f"  by function, round-robin (misses, lines it touched, instructions):")
+        print(f"  by function, random (misses, lines it touched, instructions):")
         for name, n in by_func.most_common(args.top):
             print(f"  {n:6d}  {len(lines_by_func[name]):4d}  {instr_by_func[name]:7d}  {name}")
         groups, glines, ginstr = collections.Counter(), collections.defaultdict(set), collections.Counter()

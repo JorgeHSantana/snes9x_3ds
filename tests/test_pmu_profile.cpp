@@ -18,164 +18,255 @@ TEST_CASE("pmu profile: the control value chooses both events, resets and enable
     CHECK((v >> 28) == 0);
 }
 
-TEST_CASE("pmu profile: every event has a turn, and no number repeats") {
-    for (int a = 0; a < PMU_EVENTS; a++)
+TEST_CASE("pmu profile: every event has a turn, no number repeats and none is the instructions'") {
+    for (int a = 0; a < PMU_EVENTS; a++) {
+        CHECK(pmuEvents[a].number != PMU_EVENT_INSTR);
         for (int b = a + 1; b < PMU_EVENTS; b++)
             CHECK(pmuEvents[a].number != pmuEvents[b].number);
+    }
 }
 
-TEST_CASE("pmu profile: each kind of frame goes through the pairs on its own turn") {
+TEST_CASE("pmu profile: each kind of window goes through the events on its own turn") {
     PmuProfile p = fresh();
+    const unsigned wakes[PMU_WAKERS] = {};
     // two drawn frames, then one skipped: a pattern of period 3 would keep
-    // half the pairs away from the skipped frames on a shared turn
-    int seen[PMU_KINDS][PMU_PAIRS] = {};
-    for (int f = 0; f < PMU_PAIRS * 3; f++) {
-        const bool drawn = (f % 3) != 2;
-        const int pair = pmu_profile_begin(&p, drawn);
-        seen[drawn ? PMU_KIND_DRAWN : PMU_KIND_SKIPPED][pair]++;
-        pmu_profile_end(&p, 1000, 10, 20);
+    // events away from the skipped frames on a shared turn
+    int seen[PMU_KINDS][PMU_EVENTS] = {};
+    for (int f = 0; f < PMU_EVENTS * 3; f++) {
+        const int kind = (f % 3) != 2 ? PMU_KIND_DRAWN : PMU_KIND_SKIPPED;
+        seen[kind][pmu_profile_begin(&p, kind)]++;
+        pmu_profile_end(&p, 1000, 10, 20, wakes);
     }
-    for (int i = 0; i < PMU_PAIRS; i++) {
+    for (int i = 0; i < PMU_EVENTS; i++) {
         CHECK(seen[PMU_KIND_DRAWN][i] == 2);
         CHECK(seen[PMU_KIND_SKIPPED][i] == 1);
     }
 }
 
-TEST_CASE("pmu profile: an event's average is over the frames that counted it") {
+TEST_CASE("pmu profile: the instructions are averaged over every frame, an event over the frames that counted it") {
     PmuProfile p = fresh();
-    for (int f = 0; f < PMU_PAIRS * 2; f++) {
-        const int pair = pmu_profile_begin(&p, true);
-        pmu_profile_end(&p, 5000, 100 * (unsigned)(pair + 1), 7);
+    const unsigned wakes[PMU_WAKERS] = {};
+    for (int f = 0; f < PMU_EVENTS * 2; f++) {
+        const int e = pmu_profile_begin(&p, PMU_KIND_DRAWN);
+        pmu_profile_end(&p, 5000, 700, 100 * (unsigned)(e + 1), wakes);
     }
-    CHECK(p.frames[PMU_KIND_DRAWN] == (unsigned)PMU_PAIRS * 2);
+    CHECK(p.k[PMU_KIND_DRAWN].frames == (unsigned)PMU_EVENTS * 2);
     CHECK(pmu_profile_cycles_avg(&p, PMU_KIND_DRAWN) == 5000);
-    for (int pair = 0; pair < PMU_PAIRS; pair++) {
-        CHECK(p.eventFrames[PMU_KIND_DRAWN][pair * 2] == 2);
-        CHECK(pmu_profile_event_avg(&p, PMU_KIND_DRAWN, pair * 2) == 100u * (unsigned)(pair + 1));
-        CHECK(pmu_profile_event_avg(&p, PMU_KIND_DRAWN, pair * 2 + 1) == 7);
+    CHECK(pmu_profile_instr_avg(&p, PMU_KIND_DRAWN) == 700);
+    for (int e = 0; e < PMU_EVENTS; e++) {
+        CHECK(p.k[PMU_KIND_DRAWN].eventFrames[e] == 2);
+        CHECK(pmu_profile_event_avg(&p, PMU_KIND_DRAWN, e) == 100u * (unsigned)(e + 1));
     }
     // nothing was counted on a skipped frame
     CHECK(pmu_profile_cycles_avg(&p, PMU_KIND_SKIPPED) == 0);
+    CHECK(pmu_profile_instr_avg(&p, PMU_KIND_SKIPPED) == 0);
     CHECK(pmu_profile_event_avg(&p, PMU_KIND_SKIPPED, 0) == 0);
 }
 
-TEST_CASE("pmu profile: the window reset keeps the turns") {
+TEST_CASE("pmu profile: the averages start again after a report, the turns and the lines go on") {
     PmuProfile p = fresh();
-    CHECK(pmu_profile_begin(&p, true) == 0);
-    pmu_profile_end(&p, 1, 2, 3);
+    const unsigned wakes[PMU_WAKERS] = {};
+    CHECK(pmu_profile_begin(&p, PMU_KIND_DRAWN) == 0);
+    pmu_profile_end(&p, 1000, 1, 2, wakes);
     pmu_profile_window_reset(&p);
-    CHECK(p.frames[PMU_KIND_DRAWN] == 0);
+    CHECK(p.k[PMU_KIND_DRAWN].frames == 0);
     CHECK(pmu_profile_event_avg(&p, PMU_KIND_DRAWN, 0) == 0);
-    CHECK(pmu_profile_begin(&p, true) == 1);   // the next pair, not the first again
+    CHECK(p.k[PMU_KIND_DRAWN].cyclesByInstr.n == 1);
+    CHECK(pmu_profile_begin(&p, PMU_KIND_DRAWN) == 1);
 }
 
-TEST_CASE("pmu probes: one frame in PMU_PROBE_PERIOD runs one, and every probe meets every pair equally") {
-    PmuProbes s; memset(&s, 0, sizeof(s));
-    static int seen[PMU_PROBES][PMU_PROBE_PAIRS];
-    memset(seen, 0, sizeof(seen));
-    int windows = 0;
-    for (int f = 0; f < PMU_PROBE_PERIOD * PMU_PROBES * PMU_PROBE_PAIRS * 2; f++) {
-        if (!pmu_probe_due(&s)) continue;
-        int probe = -1, pair = -1;
-        pmu_probe_begin(&s, &probe, &pair);
-        REQUIRE(probe >= 0); REQUIRE(probe < PMU_PROBES);
-        REQUIRE(pair >= 0);  REQUIRE(pair < PMU_PROBE_PAIRS);
-        seen[probe][pair]++;
-        windows++;
-        pmu_probe_end(&s, 100, 1, 2);
+TEST_CASE("pmu fit: finds the line through points that are on one, and reads it anywhere") {
+    PmuFit f = {};
+    // y = 6000 + 0.04 (x - 630000): the core's own 6000 misses at its own
+    // 630000 instructions, and 40 more for every 1000 of the others'
+    for (unsigned extra = 0; extra <= 200000; extra += 12500)
+        pmu_fit_add(&f, 630000 + extra, 6000 + extra / 25);
+    CHECK(f.n == 17);
+    CHECK(f.xmin == 630000);
+    CHECK(f.xmax == 830000);
+    CHECK(f.ymin == 6000);
+    CHECK(f.ymax == 14000);
+    CHECK(pmu_fit_slope(&f) == doctest::Approx(0.04));
+    CHECK(pmu_fit_at(&f, f.xmin) == doctest::Approx(6000.0));
+    CHECK(pmu_fit_mean_y(&f) == doctest::Approx(10000.0));
+    CHECK(pmu_fit_r(&f) == doctest::Approx(1.0));
+}
+
+TEST_CASE("pmu fit: scattered points give the line of least squares and a smaller r") {
+    PmuFit f = {};
+    const unsigned x[] = { 1, 2, 3, 4, 5 }, y[] = { 2, 4, 5, 4, 5 };
+    for (int i = 0; i < 5; i++) pmu_fit_add(&f, x[i], y[i]);
+    CHECK(pmu_fit_slope(&f) == doctest::Approx(0.6));
+    CHECK(pmu_fit_at(&f, 0) == doctest::Approx(2.2));
+    CHECK(pmu_fit_r(&f) == doctest::Approx(0.7746).epsilon(0.001));
+}
+
+TEST_CASE("pmu fit: a falling line has a negative slope and r") {
+    PmuFit f = {};
+    for (unsigned i = 0; i < 10; i++) pmu_fit_add(&f, 100 + i, 500 - 3 * i);
+    CHECK(pmu_fit_slope(&f) == doctest::Approx(-3.0));
+    CHECK(pmu_fit_r(&f) == doctest::Approx(-1.0));
+}
+
+TEST_CASE("pmu fit: with no points, one point or an x that never changed there is no line, only the average") {
+    PmuFit f = {};
+    CHECK(pmu_fit_slope(&f) == 0.0);
+    CHECK(pmu_fit_mean_y(&f) == 0.0);
+    CHECK(pmu_fit_r(&f) == 0.0);
+    pmu_fit_add(&f, 350091, 7);
+    CHECK(pmu_fit_slope(&f) == 0.0);
+    CHECK(pmu_fit_at(&f, 999999) == doctest::Approx(7.0));
+    pmu_fit_add(&f, 350091, 9);
+    pmu_fit_add(&f, 350091, 11);
+    CHECK(pmu_fit_slope(&f) == 0.0);
+    CHECK(pmu_fit_r(&f) == 0.0);
+    CHECK(pmu_fit_at(&f, 0) == doctest::Approx(9.0));
+}
+
+TEST_CASE("pmu fit: numbers the size of a frame's keep their digits over a long session") {
+    PmuFit f = {};
+    // 20000 frames around 750000 instructions and 2.1 million cycles,
+    // 4.5 cycles for each instruction of the others'
+    for (unsigned i = 0; i < 20000; i++) {
+        const unsigned extra = (i * 7919u) % 120000u;
+        pmu_fit_add(&f, 630000 + extra, 1500000 + extra * 9 / 2);
     }
-    CHECK(windows == PMU_PROBES * PMU_PROBE_PAIRS * 2);
-    for (int pr = 0; pr < PMU_PROBES; pr++)
-        for (int pa = 0; pa < PMU_PROBE_PAIRS; pa++) CHECK(seen[pr][pa] == 2);
+    CHECK(pmu_fit_slope(&f) == doctest::Approx(4.5).epsilon(0.0001));
+    CHECK(pmu_fit_at(&f, 630000) == doctest::Approx(1500000.0).epsilon(0.0001));
 }
 
-TEST_CASE("pmu probes: average, least and most per probe and event, over the windows that counted it") {
-    PmuProbes s; memset(&s, 0, sizeof(s));
-    const unsigned cycles[3] = { 3000, 2400, 2700 }, first[3] = { 50, 10, 30 };
-    int round = 0;
-    for (int w = 0; w < PMU_PROBES * PMU_PROBE_PAIRS * 3; w++) {
-        int probe, pair;
-        pmu_probe_begin(&s, &probe, &pair);
-        // probe 1 with pair 0 gets the three values, everything else a constant
-        if (probe == 1 && pair == 0) { pmu_probe_end(&s, cycles[round], first[round], 7); round++; }
-        else                         pmu_probe_end(&s, 2500, 4, 4);
+TEST_CASE("pmu profile: a window feeds the three kinds of line") {
+    PmuProfile p = fresh();
+    // the event grows by 1 for every 50 instructions more; the ndsp thread
+    // brings 4000 instructions a wake, the other waker never wakes
+    for (int f = 0; f < PMU_EVENTS * 4; f++) {
+        const unsigned woke = (unsigned)(f / PMU_EVENTS);      // 0..3, the same for every event
+        const unsigned wakes[PMU_WAKERS] = { woke, 0 };
+        const unsigned instr = 600000 + 4000 * woke;
+        pmu_profile_begin(&p, PMU_KIND_DRAWN);
+        pmu_profile_end(&p, 2000000 + 5 * (instr - 600000), instr, 1000 + (instr - 600000) / 50, wakes);
     }
-    REQUIRE(round == 3);
-    // the cycles are the probe's, whatever the pair
-    CHECK(s.cycles[1].count == 3u * PMU_PROBE_PAIRS);
-    CHECK(s.cycles[1].min == 2400);
-    CHECK(s.cycles[1].max == 3000);
-    CHECK(pmu_probe_stat_avg(&s.cycles[1]) == (3000u + 2400u + 2700u + 2500u * 3u * (PMU_PROBE_PAIRS - 1)) / (3u * PMU_PROBE_PAIRS));
-    CHECK(s.events[1][0].count == 3);
-    CHECK(pmu_probe_stat_avg(&s.events[1][0]) == 30);
-    CHECK(s.events[1][0].min == 10);
-    CHECK(s.events[1][0].max == 50);
-    CHECK(pmu_probe_stat_avg(&s.events[1][1]) == 7);
-    CHECK(s.events[1][2].count == 3);
-    CHECK(pmu_probe_stat_avg(&s.events[1][2]) == 4);
-    // another probe saw none of it
-    CHECK(s.cycles[0].min == 2500);
-    CHECK(s.events[0][0].max == 4);
-    CHECK(pmu_probe_stat_avg(&s.events[2][PMU_PROBE_EVENTS - 1]) == 4);
+    const PmuKind *k = &p.k[PMU_KIND_DRAWN];
+    CHECK(k->cyclesByInstr.n == (unsigned)PMU_EVENTS * 4);
+    CHECK(pmu_fit_slope(&k->cyclesByInstr) == doctest::Approx(5.0));
+    for (int e = 0; e < PMU_EVENTS; e++) {
+        CHECK(k->eventByInstr[e].n == 4);
+        CHECK(pmu_fit_slope(&k->eventByInstr[e]) == doctest::Approx(0.02));
+        CHECK(pmu_fit_at(&k->eventByInstr[e], k->cyclesByInstr.xmin) == doctest::Approx(1000.0));
+    }
+    CHECK(pmu_fit_slope(&k->instrByWake[PMU_WAKER_NDSP]) == doctest::Approx(4000.0));
+    CHECK(pmu_fit_at(&k->instrByWake[PMU_WAKER_NDSP], 0) == doctest::Approx(600000.0));
+    CHECK(pmu_fit_slope(&k->instrByWake[PMU_WAKER_P3D]) == 0.0);
+    CHECK(p.k[PMU_KIND_SKIPPED].cyclesByInstr.n == 0);
 }
 
-TEST_CASE("pmu probes: the report lines take turns through the probes, and the switch starts over") {
-    PmuProbes s; memset(&s, 0, sizeof(s));
-    for (int n = 0; n < PMU_PROBES * 2; n++) CHECK(pmu_probe_report_next(&s) == n % PMU_PROBES);
-    for (int f = 0; f < PMU_PROBE_PERIOD * 3; f++)
-        if (pmu_probe_due(&s)) { int a, b; pmu_probe_begin(&s, &a, &b); pmu_probe_end(&s, 900, 5, 6); }
-    CHECK(s.cycles[0].count == 1);
-    pmu_probe_reset(&s);
-    CHECK(s.frame == 0);
-    CHECK(s.turn == 0);
-    CHECK(s.cycles[0].count == 0);
-    CHECK(pmu_probe_stat_avg(&s.events[0][0]) == 0);
-    CHECK(pmu_probe_report_next(&s) == 0);
-}
-
-TEST_CASE("pmu probes: what each forces, and that it cannot fit where it must not") {
-    // the sleds: more lines to a set than the 16 KB 4-way cache has ways,
-    // for every line executed and, in the jump sled, every line jumped over
-    const int sets = 16 * 1024 / 4 / 32, ways = 4;
-    CHECK(PMU_SLED_LINES % sets == 0);
-    CHECK(PMU_SLED_LINES / sets > ways);
-    CHECK((PMU_SLED_LINES / 2) / (sets / 2) > ways);
-    CHECK(PMU_SLED_BYTES == 24576);   // the constant in the jump sled's last line
-    for (int i = 0; i < PMU_PROBES; i++) {
-        const PmuProbeDef *d = &pmuProbes[i];
-        CHECK(pmu_probe_forced(d) > 2000u);
-        switch (d->run) {
-            case PMU_RUN_SPIN: CHECK(pmu_probe_forced(d) == d->a * 8u + 1u); break;
-            case PMU_RUN_SEQ:
-                CHECK(pmu_probe_forced(d) == d->a * 768u);
-                CHECK(d->b >= 1u);                       // the wait counts down to zero
-                break;
-            case PMU_RUN_JUMP:
-                CHECK(pmu_probe_forced(d) == d->a * 384u);
-                CHECK(d->b <= 6u); CHECK(d->b % 2u == 0u);   // the line has four exits
-                break;
-            default: {
-                CHECK(d->run == PMU_RUN_WALK);
-                CHECK(pmu_probe_forced(d) == d->a * d->c);
-                // the last load is inside the buffer
-                CHECK((d->a - 1u) * d->b + 4u <= (unsigned)PMU_WALK_BYTES);
-                if (d->b == (unsigned)PMU_WALK_PAGE_STEP) {
-                    // a MicroTLB probe: a page a load, and no two loads in one set
-                    CHECK(d->a <= (unsigned)PMU_WALK_MAX_PAGES);
-                    CHECK((d->a - 1u) * 32u < 4096u);
-                } else {
-                    // the data walk: a line a load, six to a set
-                    CHECK(d->b == 32u);
-                    CHECK(d->a / (unsigned)sets > (unsigned)ways);
-                }
-            } break;
+TEST_CASE("pmu profile: the lines are due after their frames, restart for the core and go on for the spin") {
+    PmuProfile p = fresh();
+    const unsigned wakes[PMU_WAKERS] = {};
+    for (int f = 0; f < PMU_FIT_FRAMES; f++) {
+        CHECK(!pmu_profile_fit_due(&p));
+        if (pmu_spin_due(&p)) {
+            pmu_profile_begin(&p, PMU_KIND_SPIN);
+            pmu_profile_end(&p, 350000, 350091, 3, wakes);
         }
+        pmu_profile_begin(&p, (f % 10) ? PMU_KIND_DRAWN : PMU_KIND_SKIPPED);
+        pmu_profile_end(&p, 2000000, 700000, 5, wakes);
     }
-    // the events of the probes are the MPCore's numbers of the frame's table
-    for (int e = 0; e < PMU_PROBE_EVENTS; e++) {
-        bool found = false;
-        for (int k = 0; k < PMU_EVENTS; k++)
-            if (pmuEvents[k].number == pmuProbeEvents[e].number && strcmp(pmuEvents[k].name, pmuProbeEvents[e].name) == 0) found = true;
-        CHECK(found);
+    CHECK(pmu_profile_fit_due(&p));
+    const unsigned spins = PMU_FIT_FRAMES / PMU_SPIN_PERIOD;
+    CHECK(p.k[PMU_KIND_SPIN].cyclesByInstr.n == spins);
+    CHECK(p.k[PMU_KIND_DRAWN].cyclesByInstr.n + p.k[PMU_KIND_SKIPPED].cyclesByInstr.n == (unsigned)PMU_FIT_FRAMES);
+    pmu_profile_fit_reset(&p);
+    CHECK(!pmu_profile_fit_due(&p));
+    CHECK(p.k[PMU_KIND_DRAWN].cyclesByInstr.n == 0);
+    CHECK(p.k[PMU_KIND_DRAWN].eventByInstr[0].n == 0);
+    CHECK(p.k[PMU_KIND_DRAWN].instrByWake[0].n == 0);
+    CHECK(p.k[PMU_KIND_SKIPPED].cyclesByInstr.n == 0);
+    CHECK(p.k[PMU_KIND_SPIN].cyclesByInstr.n == spins);
+    // the switch going on again forgets the spin too
+    pmu_profile_reset(&p);
+    CHECK(p.k[PMU_KIND_SPIN].cyclesByInstr.n == 0);
+    CHECK(p.turn[PMU_KIND_DRAWN] == 0);
+}
+
+TEST_CASE("pmu profile: the spin runs once every period, and its own instructions fit a counter") {
+    PmuProfile p = fresh();
+    int ran = 0;
+    for (int f = 0; f < PMU_SPIN_PERIOD * 5; f++) ran += pmu_spin_due(&p) ? 1 : 0;
+    CHECK(ran == 5);
+    CHECK((unsigned long long)PMU_SPIN_TURNS * 8 + 1 < 0xffffffffull);
+}
+
+TEST_CASE("pmu text: the averages' line names the kind, the instructions and each event counted") {
+    PmuProfile p = fresh();
+    const unsigned wakes[PMU_WAKERS] = {};
+    char line[PMU_LINE];
+    CHECK(pmu_text_averages(&p, PMU_KIND_DRAWN, line, sizeof(line)) == 0);
+    for (int f = 0; f < PMU_EVENTS; f++) {
+        const int e = pmu_profile_begin(&p, PMU_KIND_DRAWN);
+        pmu_profile_end(&p, 2000000, 750000, 11000 + (unsigned)e, wakes);
     }
+    const int n = pmu_text_averages(&p, PMU_KIND_DRAWN, line, sizeof(line));
+    CHECK(n == (int)strlen(line));
+    CHECK(strstr(line, "[perf][pmu] drawn frames=10 per frame: cycles=2000000 instr[08]=750000 | imiss[00]=11000 ") == line);
+    CHECK((strstr(line, " folded[09]=11009") != NULL));
+    CHECK(pmu_text_averages(&p, PMU_KIND_SKIPPED, line, sizeof(line)) == 0);
+}
+
+TEST_CASE("pmu text: a kind's lines give what is the core's own and what the others add") {
+    PmuProfile p = fresh();
+    const int cores[PMU_WAKERS] = { 0, -1 };
+    char line[PMU_LINE];
+    int e = 0;
+    CHECK(pmu_text_fit_head(&p, PMU_KIND_DRAWN, cores, line, sizeof(line)) == 0);
+    CHECK(pmu_text_fit_events(&p, PMU_KIND_DRAWN, &e, line, sizeof(line)) == 0);
+    for (int f = 0; f < PMU_EVENTS * 4; f++) {
+        const unsigned woke = (unsigned)(f / PMU_EVENTS);
+        const unsigned wakes[PMU_WAKERS] = { woke, 0 };
+        const unsigned extra = 4000 * woke;
+        pmu_profile_begin(&p, PMU_KIND_DRAWN);
+        pmu_profile_end(&p, 2000000 + 5 * extra, 600000 + extra, 1000 + extra / 50, wakes);
+    }
+    const int head = pmu_text_fit_head(&p, PMU_KIND_DRAWN, cores, line, sizeof(line));
+    CHECK(head == (int)strlen(line));
+    CHECK(strcmp(line, "[perf][pmu] fit drawn n=40 instr=606000/600000/612000 cycles=2030000/2000000/2060000 own=2000000 +5.00 per instr r=1.00"
+                       " | ndsp (core 0) wakes=1.50/0/3 instr each=4000 r=1.00 | p3d (core -1) wakes=0.00/0/0 instr each=0 r=0.00") == 0);
+    e = 0;
+    int lines = 0, events = 0;
+    while (pmu_text_fit_events(&p, PMU_KIND_DRAWN, &e, line, sizeof(line))) {
+        if (!lines)
+            CHECK(strstr(line, "[perf][pmu] fit drawn | imiss[00] n=4 1120/1000/1240 own=1000 +20.0 per 1000 instr r=1.00 | ifetch_stall_cyc[01] n=4 ") == line);
+        for (const char *at = line; (at = strstr(at, " own=")) != NULL; at++) events++;
+        CHECK(strlen(line) < (size_t)PMU_LINE - 1);
+        lines++;
+    }
+    CHECK(events == PMU_EVENTS);
+    CHECK(lines == (PMU_EVENTS + PMU_FIT_EVENTS_A_LINE - 1) / PMU_FIT_EVENTS_A_LINE);
+    CHECK(e == PMU_EVENTS);
+}
+
+TEST_CASE("pmu text: the longest numbers a console can give still fit a line, and a short buffer is not overrun") {
+    PmuProfile p = fresh();
+    const int cores[PMU_WAKERS] = { 2, 0 };
+    for (int f = 0; f < PMU_EVENTS * 3; f++) {
+        const unsigned wakes[PMU_WAKERS] = { 4000000000u - (unsigned)f, 3999999999u - (unsigned)f * 7 };
+        pmu_profile_begin(&p, PMU_KIND_SKIPPED);
+        pmu_profile_end(&p, 4294967295u - (unsigned)f, 4294967290u - (unsigned)f * 3, 4294967200u - (unsigned)f * 11, wakes);
+    }
+    char line[PMU_LINE];
+    CHECK(pmu_text_averages(&p, PMU_KIND_SKIPPED, line, sizeof(line)) < PMU_LINE - 1);
+    CHECK(pmu_text_fit_head(&p, PMU_KIND_SKIPPED, cores, line, sizeof(line)) < PMU_LINE - 1);
+    for (int e = 0; pmu_text_fit_events(&p, PMU_KIND_SKIPPED, &e, line, sizeof(line)); )
+        CHECK(strlen(line) < (size_t)PMU_LINE - 1);
+    char tiny[40];
+    memset(tiny, 'x', sizeof(tiny));
+    const int n = pmu_text_fit_head(&p, PMU_KIND_SKIPPED, cores, tiny, 32);
+    CHECK(n == 31);
+    CHECK(strlen(tiny) == 31);
+    CHECK(tiny[32] == 'x');
+    int e = 0;
+    CHECK(pmu_text_fit_events(&p, PMU_KIND_SKIPPED, &e, tiny, 32) == 31);
+    CHECK(tiny[32] == 'x');
+    CHECK(pmu_text_averages(&p, PMU_KIND_SKIPPED, tiny, 32) == 31);
+    CHECK(tiny[32] == 'x');
 }

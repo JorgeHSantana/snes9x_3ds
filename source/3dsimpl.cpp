@@ -1130,21 +1130,22 @@ void impl3dsRunOneFrame(bool firstFrame, bool skipDrawingFrame, bool presentDimm
 	// the menu's test switch on, and not on a frame the timers sample
 	// (their two thousand trips into the kernel would be what is counted)
 	const bool pmuFrame = g_pmuTestOn && log3dsIsReady() && !g_coreProf.on;
-	// every eighth frame, the same counters around one of the probes of
-	// pmu_profile.h: code whose misses are known beforehand. Up to 2 ms of
-	// that frame in Old 3DS mode, test switch only.
-	if (pmuFrame && pmu_probe_due(&g_pmuProbes)) {
-		int probe = 0, pair = 0;
-		pmu_probe_begin(&g_pmuProbes, &probe, &pair);
-		u32 cycles = 0, count0 = 0, count1 = 0;
-		pmu3dsStart(pmuProbeEvents[pair * 2].number, pmuProbeEvents[pair * 2 + 1].number);
-		const bool ran = pmu3dsProbeRun(&pmuProbes[probe]);
-		pmu3dsRead(&cycles, &count0, &count1);
-		if (ran) pmu_probe_end(&g_pmuProbes, cycles, count0, count1);
+	// every eighth frame, the same counters first around a loop of ours
+	// with nothing to miss (pmu_profile.h, spin): 1.3 ms of that frame in
+	// Old 3DS mode, test switch only
+	if (pmuFrame && pmu_spin_due(&g_pmuProf)) {
+		const int event = pmu_profile_begin(&g_pmuProf, PMU_KIND_SPIN);
+		u32 cycles = 0, instr = 0, count = 0;
+		unsigned wakes[PMU_WAKERS];
+		pmu3dsStart(PMU_EVENT_INSTR, pmuEvents[event].number);
+		pmu3dsSpin8(PMU_SPIN_TURNS);
+		pmu3dsRead(&cycles, &instr, &count);
+		pmu3dsWakes(wakes);
+		pmu_profile_end(&g_pmuProf, cycles, instr, count, wakes);
 	}
 	if (pmuFrame) {
-		const int pair = pmu_profile_begin(&g_pmuProf, !skipDrawingFrame);
-		pmu3dsStart(pmuEvents[pair * 2].number, pmuEvents[pair * 2 + 1].number);
+		const int event = pmu_profile_begin(&g_pmuProf, skipDrawingFrame ? PMU_KIND_SKIPPED : PMU_KIND_DRAWN);
+		pmu3dsStart(PMU_EVENT_INSTR, pmuEvents[event].number);
 	}
 	const u64 coreTick0 = svcGetSystemTick();
 	if (!Settings.SA1)
@@ -1153,9 +1154,11 @@ void impl3dsRunOneFrame(bool firstFrame, bool skipDrawingFrame, bool presentDimm
 		S9xMainLoopWithSA1();
 	const u64 coreTicks = svcGetSystemTick() - coreTick0;
 	if (pmuFrame) {
-		u32 cycles = 0, count0 = 0, count1 = 0;
-		pmu3dsRead(&cycles, &count0, &count1);
-		pmu_profile_end(&g_pmuProf, cycles, count0, count1);
+		u32 cycles = 0, instr = 0, count = 0;
+		unsigned wakes[PMU_WAKERS];
+		pmu3dsRead(&cycles, &instr, &count);
+		pmu3dsWakes(wakes);
+		pmu_profile_end(&g_pmuProf, cycles, instr, count, wakes);
 	}
 	GPU3DSExt.coreTicks += coreTicks;
 	core_profile_end_frame(&g_coreProf, coreTicks);

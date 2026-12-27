@@ -18,6 +18,7 @@
 #include "3dslog.h"
 #include "gpu_probe.h"
 #include "3dslcd.h"
+#include "3dspmu.h"
 
 SGPU3DS GPU3DS;
 
@@ -668,6 +669,7 @@ static void gpu3dsP3DThread(void *)
     for (;;) {
         gspWaitForEvent(GSPGPU_EVENT_P3D, false);
         GPU3DSExt.gpuDoneTick = svcGetSystemTick();
+        pmu3dsNoteWake(PMU_WAKER_P3D);     // the test switch's census
     }
 }
 

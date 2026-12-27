@@ -14,6 +14,7 @@
 #include "3dsimpl.h"
 #include "3dslog.h"
 #include "3dsmsu.h"
+#include "3dspmu.h"
 
 
 SSND3DS snd3DS;
@@ -96,6 +97,7 @@ void snd3dsApplyOutputVolume()
 //---------------------------------------------------------
 static void snd3dsNdspFrameCallback(void *user)
 {
+    pmu3dsNoteWake(PMU_WAKER_NDSP);    // the test switch's census: libctru's NDSP thread ran
     LightEvent_Signal(&snd3DS.ndspFrameEvent);
 }
 

@@ -1,6 +1,8 @@
 #ifndef PMU_PROFILE_H
 #define PMU_PROFILE_H
 
+#include <stdio.h>
+
 // What the processor's own counters say about a frame of the SNES core.
 //
 // The console log of 2026-12-26 (four CPU modes, same scene) shows that not
@@ -11,41 +13,55 @@
 // counts them: two event counters and a cycle counter, readable only in
 // supervisor mode (3dspmu.cpp does that part).
 //
-// Two events fit a frame, so the frames take turns through PMU_PAIRS pairs,
-// drawn frames and frames whose draw was skipped each on their own turn (a
-// frame-skip pattern must not keep an event away from one kind). The
-// counters are read around the whole core, twice a frame: reading them
-// around each part, as the timers of core_profile.h do, would be two
-// thousand trips into the kernel a frame, and each trip pushes lines out
-// of the caches being measured.
+// Two events fit a frame. The first counter is always the instructions
+// executed and the second takes turns through pmuEvents, drawn frames and
+// frames whose draw was skipped each on their own turn (a frame-skip
+// pattern must not keep an event away from one kind). The counters are
+// read around the whole core, twice a frame: reading them around each
+// part, as the timers of core_profile.h do, would be two thousand trips
+// into the kernel a frame, and each trip pushes lines out of the caches
+// being measured.
+//
+// Why the instructions on every frame: the counters count whatever the
+// processor runs between the two readings, the core and whoever took the
+// processor from it (interrupts, the kernel, the threads above the main
+// one). On a parked scene the core runs the same instructions frame after
+// frame, so a frame with more of them is a frame with more of the others',
+// and how an event grows with them says what the others cost: the straight
+// line through the frames (PmuFit), read at the fewest instructions seen,
+// is the core's own count.
 //
 // Event numbers are the ARM11 MPCore's (its Technical Reference Manual,
 // "Performance Monitor Control Register"); the ARM1136's table differs.
 // The log prints the number beside the name. The "stall" events count
 // cycles, the others occurrences.
 
-enum { PMU_PAIRS = 7, PMU_EVENTS = PMU_PAIRS * 2 };
-enum { PMU_KIND_DRAWN = 0, PMU_KIND_SKIPPED, PMU_KINDS };
+enum { PMU_KIND_DRAWN = 0, PMU_KIND_SKIPPED, PMU_KIND_SPIN, PMU_KINDS };
+static const char *const pmuKindName[PMU_KINDS] = { "drawn", "skipped", "spin" };
 
 struct PmuEvent { unsigned char number; const char *name; };
 
-// pair p is events 2p and 2p+1
-static const PmuEvent pmuEvents[PMU_EVENTS] = {
-    { 0x08, "instr" },            // instructions executed
-    { 0x07, "brmiss" },           // branches mispredicted
+enum { PMU_EVENT_INSTR = 0x08 };       // instructions executed: the first counter, always
+
+// the second counter's turns
+static const PmuEvent pmuEvents[] = {
     { 0x00, "imiss" },            // instruction cache misses
     { 0x01, "ifetch_stall_cyc" }, // cycles the fetch had no instruction to deliver (cache or TLB)
     { 0x0B, "dread_miss" },       // data cache read misses
     { 0x0D, "dwrite_miss" },      // data cache write misses
-    { 0x12, "lsu_stall_cyc" },    // cycles stalled on a full load/store queue
     { 0x02, "dep_stall_cyc" },    // cycles stalled on a data dependency (load-use)
-    { 0x03, "iutlb_miss" },       // instruction MicroTLB misses
-    { 0x04, "dutlb_miss" },       // data MicroTLB misses
-    { 0x10, "tlb_miss" },         // main TLB misses (a page table walk)
     { 0x11, "extmem" },           // requests that left the core for memory
-    { 0x05, "branch" },           // branches executed
-    { 0x06, "br_notpred" },       // branches the predictor had no guess for
+    { 0x04, "dutlb_miss" },       // data MicroTLB misses
+    { 0x03, "iutlb_miss" },       // instruction MicroTLB misses
+    { 0x10, "tlb_miss" },         // main TLB misses (a page table walk)
+    { 0x09, "folded" },           // predicted branches removed before execution: "instr" leaves them out
 };
+enum { PMU_EVENTS = sizeof(pmuEvents) / sizeof(pmuEvents[0]) };
+
+// who else we can see taking the processor inside a window: the threads of
+// ours that wake above the main one (3dspmu.h counts their wakes)
+enum { PMU_WAKER_NDSP = 0, PMU_WAKER_P3D, PMU_WAKERS };
+static const char *const pmuWakerName[PMU_WAKERS] = { "ndsp", "p3d" };
 
 // the control register for a frame: both events chosen, the three counters
 // zeroed and running, their overflow flags cleared and their interrupts off
@@ -57,217 +73,248 @@ static inline unsigned pmu_control_value(unsigned event0, unsigned event1)
          | 0x001u;   // enable; bits 4-6 (interrupt on overflow) stay 0
 }
 
-struct PmuProfile {
-    unsigned           turn[PMU_KINDS];                  // never reset: whose pair is next
-    unsigned char      pair;                             // of the frame under way
-    unsigned char      kind;
-    // the window
-    unsigned           frames[PMU_KINDS];
-    unsigned long long cycles[PMU_KINDS];
-    unsigned           eventFrames[PMU_KINDS][PMU_EVENTS];
-    unsigned long long events[PMU_KINDS][PMU_EVENTS];
+// ---------------------------------------------------------------------------
+// The straight line y = a + b x through the points given, by least squares.
+// The sums are of the distances to the first point, so that numbers near a
+// million squared and added a thousand times keep their digits.
+struct PmuFit {
+    unsigned n;
+    double   x0, y0, sx, sy, sxx, sxy, syy;
+    unsigned xmin, xmax, ymin, ymax;
 };
 
-// a frame starts: returns the pair to count on it
-static inline int pmu_profile_begin(PmuProfile *p, bool drawn)
+static inline void pmu_fit_add(PmuFit *f, unsigned x, unsigned y)
 {
-    p->kind = drawn ? PMU_KIND_DRAWN : PMU_KIND_SKIPPED;
-    p->pair = (unsigned char)(p->turn[p->kind]++ % PMU_PAIRS);
-    return p->pair;
+    if (!f->n) { f->x0 = x; f->y0 = y; f->xmin = f->xmax = x; f->ymin = f->ymax = y; }
+    if (x < f->xmin) f->xmin = x;
+    if (x > f->xmax) f->xmax = x;
+    if (y < f->ymin) f->ymin = y;
+    if (y > f->ymax) f->ymax = y;
+    const double dx = (double)x - f->x0, dy = (double)y - f->y0;
+    f->n++;
+    f->sx += dx;  f->sy += dy;
+    f->sxx += dx * dx;  f->sxy += dx * dy;  f->syy += dy * dy;
 }
 
-// the frame ended: what the three counters read
-static inline void pmu_profile_end(PmuProfile *p, unsigned cycles, unsigned count0, unsigned count1)
+static inline double pmu_fit_mean_x(const PmuFit *f) { return f->n ? f->x0 + f->sx / f->n : 0.0; }
+static inline double pmu_fit_mean_y(const PmuFit *f) { return f->n ? f->y0 + f->sy / f->n : 0.0; }
+
+// b: how much y grows for one more of x (0 when x never changed)
+static inline double pmu_fit_slope(const PmuFit *f)
 {
-    const int k = p->kind, e = p->pair * 2;
-    p->frames[k]++;
-    p->cycles[k] += cycles;
-    p->eventFrames[k][e]++;      p->events[k][e]     += count0;
-    p->eventFrames[k][e + 1]++;  p->events[k][e + 1] += count1;
+    if (f->n < 2) return 0.0;
+    const double vx = f->sxx - f->sx * f->sx / f->n;
+    return vx > 0.0 ? (f->sxy - f->sx * f->sy / f->n) / vx : 0.0;
+}
+
+// the line read at x
+static inline double pmu_fit_at(const PmuFit *f, double x)
+{
+    return pmu_fit_mean_y(f) + pmu_fit_slope(f) * (x - pmu_fit_mean_x(f));
+}
+
+// how much of a line the points are: -1 to 1, 0 when either never changed
+static inline double pmu_fit_r(const PmuFit *f)
+{
+    if (f->n < 2) return 0.0;
+    const double vx = f->sxx - f->sx * f->sx / f->n, vy = f->syy - f->sy * f->sy / f->n;
+    if (!(vx > 0.0) || !(vy > 0.0)) return 0.0;
+    double lo = 0.0, hi = vx * vy > 1.0 ? vx * vy : 1.0;      // square root by halving: no libm here
+    for (int i = 0; i < 80; i++) { const double mid = (lo + hi) / 2; if (mid * mid < vx * vy) lo = mid; else hi = mid; }
+    return lo > 0.0 ? (f->sxy - f->sx * f->sy / f->n) / lo : 0.0;
+}
+
+// ---------------------------------------------------------------------------
+// spin: the counters around a loop of ours with nothing to miss (eight
+// instructions on one line, the branch predicted and folded), every
+// PMU_SPIN_PERIOD frames, just before the core. Whatever it counts beyond
+// its own instructions is the others', all of it, so its lines say what
+// one instruction of the others brings with it; and the "folded" count has
+// to come out as its turns.
+enum { PMU_SPIN_PERIOD = 8, PMU_SPIN_TURNS = 50000 };
+
+// The report of every 300 frames keeps the averages of drawn and skipped
+// frames (comparable with the logs before this). The lines are kept apart
+// and longer, PMU_FIT_FRAMES counted frames each, and start again after
+// each report so that a change of scene spoils one report and not the
+// session; the spin does not depend on the scene and is never restarted.
+enum { PMU_FIT_FRAMES = 1800 };
+
+struct PmuKind {
+    // the averages' window
+    unsigned           frames;
+    unsigned long long cycles, instr;
+    unsigned           eventFrames[PMU_EVENTS];
+    unsigned long long events[PMU_EVENTS];
+    // the lines' window
+    PmuFit             cyclesByInstr;              // every frame
+    PmuFit             eventByInstr[PMU_EVENTS];   // the frames that counted the event
+    PmuFit             instrByWake[PMU_WAKERS];    // every frame: instructions against a waker's wakes
+};
+
+struct PmuProfile {
+    unsigned      turn[PMU_KINDS];     // never reset: whose event is next
+    unsigned char event, kind;         // of the window under way
+    unsigned      frame;               // frames seen (the spin's period)
+    unsigned      sinceFit;            // core windows since the lines were reported
+    PmuKind       k[PMU_KINDS];
+};
+
+// once a frame: true on the frame that spins first
+static inline bool pmu_spin_due(PmuProfile *p)
+{
+    return (++p->frame % PMU_SPIN_PERIOD) == 0;
+}
+
+// a window starts: returns the event (index of pmuEvents) to count beside
+// the instructions
+static inline int pmu_profile_begin(PmuProfile *p, int kind)
+{
+    p->kind = (unsigned char)kind;
+    p->event = (unsigned char)(p->turn[kind]++ % PMU_EVENTS);
+    return p->event;
+}
+
+// the window ended: what the three counters read and how many times each
+// waker woke inside it
+static inline void pmu_profile_end(PmuProfile *p, unsigned cycles, unsigned instr, unsigned count, const unsigned *wakes)
+{
+    PmuKind *k = &p->k[p->kind];
+    const int e = p->event;
+    k->frames++;
+    k->cycles += cycles;
+    k->instr += instr;
+    k->eventFrames[e]++;
+    k->events[e] += count;
+    pmu_fit_add(&k->cyclesByInstr, instr, cycles);
+    pmu_fit_add(&k->eventByInstr[e], instr, count);
+    for (int w = 0; w < PMU_WAKERS; w++) pmu_fit_add(&k->instrByWake[w], wakes[w], instr);
+    if (p->kind != PMU_KIND_SPIN) p->sinceFit++;
 }
 
 // per frame, over the frames that counted it (0 when none did)
 static inline unsigned pmu_profile_event_avg(const PmuProfile *p, int kind, int event)
 {
-    const unsigned n = p->eventFrames[kind][event];
-    return n ? (unsigned)(p->events[kind][event] / n) : 0;
+    const unsigned n = p->k[kind].eventFrames[event];
+    return n ? (unsigned)(p->k[kind].events[event] / n) : 0;
 }
 
 static inline unsigned pmu_profile_cycles_avg(const PmuProfile *p, int kind)
 {
-    return p->frames[kind] ? (unsigned)(p->cycles[kind] / p->frames[kind]) : 0;
+    return p->k[kind].frames ? (unsigned)(p->k[kind].cycles / p->k[kind].frames) : 0;
 }
 
-// a report was written: the window starts again (the turns go on)
+static inline unsigned pmu_profile_instr_avg(const PmuProfile *p, int kind)
+{
+    return p->k[kind].frames ? (unsigned)(p->k[kind].instr / p->k[kind].frames) : 0;
+}
+
+// the report of the averages was written: their window starts again (the
+// turns and the lines go on)
 static inline void pmu_profile_window_reset(PmuProfile *p)
 {
-    for (int k = 0; k < PMU_KINDS; k++) {
-        p->frames[k] = 0;
-        p->cycles[k] = 0;
-        for (int e = 0; e < PMU_EVENTS; e++) { p->eventFrames[k][e] = 0; p->events[k][e] = 0; }
+    for (int i = 0; i < PMU_KINDS; i++) {
+        PmuKind *k = &p->k[i];
+        k->frames = 0;
+        k->cycles = k->instr = 0;
+        for (int e = 0; e < PMU_EVENTS; e++) { k->eventFrames[e] = 0; k->events[e] = 0; }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Probes: the counters around code whose misses are known beforehand.
-//
-// A trace of the core alone, run through a model of the caches
-// (tools/icache-sim), explains about 40% of the misses the console counts on
-// the same parked scene (2026-12-27: 12.0 thousand instruction misses a
-// drawn frame against 4 to 5; 7.1 thousand load misses against 3.8; 5.7
-// thousand data MicroTLB misses against 2.0), while the instruction
-// MicroTLB agrees. Before the model can choose what to change in the core,
-// the difference has to be given a cause, and each candidate has a probe:
-//
-//  - what a count means and what a miss costs: a run of code longer than the
-//    cache, executed line after line (seq), and a buffer longer than the
-//    cache, read once a line (dwalk). Every line is a miss, so count /
-//    forced is the counter's scale and cycles / forced the cost;
-//  - what the other code on this processor adds when its lines are cold: the
-//    same run with a wait in each line (seq_slow). The same misses of its
-//    own in four times the time: the extra ones came with the time;
-//  - lines fetched down a path not taken: lines that jump over the next one
-//    with a branch the processor cannot guess, 0, 2, 4 or 6 instructions
-//    before the line's end (jump_*). A fetch that ran past the branch into
-//    the skipped line shows as two misses a line instead of one;
-//  - the size of the data MicroTLB: one load in each of N pages, round and
-//    round (dtlb*). No misses while the pages fit, one a load when not;
-//  - spin8, the loop with nothing to miss of the earlier rounds: the others'
-//    instructions in a window, and their misses when their lines stay warm.
-//    (Its two-instruction ancestor took 5 cycles a turn and this one 7 for
-//    eight instructions: a predicted branch is free, and the Auxiliary
-//    Control Register read 2f, every prediction on.)
-//
-// One window every PMU_PROBE_PERIOD frames, probes and event pairs taking
-// turns; the sums are never reset, so every report line is over the whole
-// session and the last ones are the best.
-
-enum { PMU_PROBE_PERIOD = 8, PMU_PROBE_PAIRS = 5, PMU_PROBE_EVENTS = PMU_PROBE_PAIRS * 2 };
-
-// the two sleds of 3dspmu.cpp: 32-byte lines, six to a set of a 16 KB 4-way
-// cache, so going round them never finds a line still there
-enum { PMU_SLED_LINES = 768, PMU_SLED_BYTES = PMU_SLED_LINES * 32 };
-// the buffer of the data probes: one page and one line a step, so the loads
-// of the MicroTLB probes fall in different pages and in different sets
-enum { PMU_WALK_PAGE_STEP = 4096 + 32, PMU_WALK_MAX_PAGES = 40,
-       PMU_WALK_BYTES = PMU_WALK_MAX_PAGES * PMU_WALK_PAGE_STEP };
-
-enum { PMU_RUN_SPIN = 0, PMU_RUN_SEQ, PMU_RUN_JUMP, PMU_RUN_WALK };
-
-struct PmuProbeDef {
-    const char   *name;
-    unsigned char run;
-    // spin: turns, -, -            seq:  passes, turns of the wait in a line, -
-    // jump: passes, instructions left in the line after the branch, -
-    // walk: loads a pass, bytes from one to the next, passes
-    unsigned      a, b, c;
-};
-
-static const PmuProbeDef pmuProbes[] = {
-    { "spin8",      PMU_RUN_SPIN, 50000, 0, 0 },
-    { "seq",        PMU_RUN_SEQ,  3, 1, 0 },
-    { "seq_slow",   PMU_RUN_SEQ,  3, 40, 0 },
-    { "jump_0left", PMU_RUN_JUMP, 6, 0, 0 },
-    { "jump_2left", PMU_RUN_JUMP, 6, 2, 0 },
-    { "jump_4left", PMU_RUN_JUMP, 6, 4, 0 },
-    { "jump_6left", PMU_RUN_JUMP, 6, 6, 0 },
-    { "dwalk",      PMU_RUN_WALK, PMU_SLED_LINES, 32, 3 },
-    { "dtlb9",      PMU_RUN_WALK,  9, PMU_WALK_PAGE_STEP, 256 },
-    { "dtlb15",     PMU_RUN_WALK, 15, PMU_WALK_PAGE_STEP, 154 },
-    { "dtlb24",     PMU_RUN_WALK, 24, PMU_WALK_PAGE_STEP, 96 },
-    { "dtlb31",     PMU_RUN_WALK, 31, PMU_WALK_PAGE_STEP, 74 },
-    { "dtlb40",     PMU_RUN_WALK, 40, PMU_WALK_PAGE_STEP, 58 },
-};
-enum { PMU_PROBES = sizeof(pmuProbes) / sizeof(pmuProbes[0]) };
-
-// what a window of the probe forces: instructions of the spin, lines
-// executed of a sled (the jump sled executes every other line), loads
-static inline unsigned pmu_probe_forced(const PmuProbeDef *d)
+// true when the lines have their frames
+static inline bool pmu_profile_fit_due(const PmuProfile *p)
 {
-    switch (d->run) {
-        case PMU_RUN_SPIN: return d->a * 8u + 1u;
-        case PMU_RUN_SEQ:  return d->a * (unsigned)PMU_SLED_LINES;
-        case PMU_RUN_JUMP: return d->a * (unsigned)(PMU_SLED_LINES / 2);
-        default:           return d->a * d->c;
+    return p->sinceFit >= PMU_FIT_FRAMES;
+}
+
+// the lines were reported: drawn and skipped start again, the spin goes on
+static inline void pmu_profile_fit_reset(PmuProfile *p)
+{
+    const PmuFit zero = {};
+    for (int i = 0; i < PMU_KINDS; i++) {
+        if (i == PMU_KIND_SPIN) continue;
+        PmuKind *k = &p->k[i];
+        k->cyclesByInstr = zero;
+        for (int e = 0; e < PMU_EVENTS; e++) k->eventByInstr[e] = zero;
+        for (int w = 0; w < PMU_WAKERS; w++) k->instrByWake[w] = zero;
     }
-}
-
-static const PmuEvent pmuProbeEvents[PMU_PROBE_EVENTS] = {
-    { 0x00, "imiss" },
-    { 0x01, "ifetch_stall_cyc" },
-    { 0x08, "instr" },
-    { 0x11, "extmem" },
-    { 0x0B, "dread_miss" },
-    { 0x04, "dutlb_miss" },
-    { 0x03, "iutlb_miss" },
-    { 0x02, "dep_stall_cyc" },
-    { 0x10, "tlb_miss" },
-    { 0x0D, "dwrite_miss" },
-};
-
-struct PmuProbeStat {
-    unsigned           count;
-    unsigned long long sum;
-    unsigned           min, max;
-};
-
-struct PmuProbes {
-    unsigned      frame;                  // frames seen
-    unsigned      turn;                   // windows begun
-    unsigned char probe, pair;            // of the window under way
-    unsigned      reported;               // report lines written
-    PmuProbeStat  cycles[PMU_PROBES];
-    PmuProbeStat  events[PMU_PROBES][PMU_PROBE_EVENTS];
-};
-
-// once a frame: true on the frame that runs a probe
-static inline bool pmu_probe_due(PmuProbes *s)
-{
-    return (++s->frame % PMU_PROBE_PERIOD) == 0;
-}
-
-// a window starts: every probe in turn with one pair, then with the next
-static inline void pmu_probe_begin(PmuProbes *s, int *probe, int *pair)
-{
-    const unsigned t = s->turn++;
-    s->probe = (unsigned char)(t % PMU_PROBES);
-    s->pair  = (unsigned char)((t / PMU_PROBES) % PMU_PROBE_PAIRS);
-    *probe = s->probe;
-    *pair = s->pair;
-}
-
-static inline void pmu_probe_stat_add(PmuProbeStat *st, unsigned v)
-{
-    if (!st->count || v < st->min) st->min = v;
-    if (!st->count || v > st->max) st->max = v;
-    st->count++;
-    st->sum += v;
-}
-
-static inline void pmu_probe_end(PmuProbes *s, unsigned cycles, unsigned count0, unsigned count1)
-{
-    pmu_probe_stat_add(&s->cycles[s->probe], cycles);
-    pmu_probe_stat_add(&s->events[s->probe][s->pair * 2], count0);
-    pmu_probe_stat_add(&s->events[s->probe][s->pair * 2 + 1], count1);
-}
-
-static inline unsigned pmu_probe_stat_avg(const PmuProbeStat *st)
-{
-    return st->count ? (unsigned)(st->sum / st->count) : 0;
-}
-
-// a report writes this many probes' lines, the probes taking turns
-enum { PMU_PROBE_LINES_PER_REPORT = 3 };
-static inline int pmu_probe_report_next(PmuProbes *s)
-{
-    return (int)(s->reported++ % PMU_PROBES);
+    p->sinceFit = 0;
 }
 
 // the switch went on: everything from the start
-static inline void pmu_probe_reset(PmuProbes *s)
+static inline void pmu_profile_reset(PmuProfile *p)
 {
-    const PmuProbes zero = {};
-    *s = zero;
+    const PmuProfile zero = {};
+    *p = zero;
+}
+
+// ---------------------------------------------------------------------------
+// The report's text. Each writes one line into `out` and returns its length,
+// 0 when there is nothing to say; a line that does not fit is cut, never
+// overrun.
+enum { PMU_LINE = 640, PMU_FIT_EVENTS_A_LINE = 3 };
+
+static inline int pmu_text_put(int size, int at, int wrote)
+{
+    if (wrote < 0) return at;
+    return at + wrote < size ? at + wrote : size - 1;
+}
+
+// the averages of a kind: per frame, each event over the frames that
+// counted it, its MPCore number in brackets
+static inline int pmu_text_averages(const PmuProfile *p, int kind, char *out, int size)
+{
+    const PmuKind *k = &p->k[kind];
+    if (!k->frames || size < 2) return 0;
+    int at = pmu_text_put(size, 0, snprintf(out, (size_t)size, "[perf][pmu] %s frames=%u per frame: cycles=%u instr[%02x]=%u |",
+        pmuKindName[kind], k->frames, pmu_profile_cycles_avg(p, kind), (unsigned)PMU_EVENT_INSTR, pmu_profile_instr_avg(p, kind)));
+    for (int e = 0; e < PMU_EVENTS; e++) {
+        if (!k->eventFrames[e]) continue;
+        at = pmu_text_put(size, at, snprintf(out + at, (size_t)(size - at), " %s[%02x]=%u",
+            pmuEvents[e].name, (unsigned)pmuEvents[e].number, pmu_profile_event_avg(p, kind, e)));
+    }
+    return at;
+}
+
+// the first line of a kind's lines: instructions and cycles as
+// average/least/most, the cycles of the frame with the fewest instructions
+// ("own") and what one more instruction costs; then each waker's wakes a
+// window and the instructions one wake brings
+static inline int pmu_text_fit_head(const PmuProfile *p, int kind, const int *wakerCore, char *out, int size)
+{
+    const PmuKind *k = &p->k[kind];
+    const PmuFit *cy = &k->cyclesByInstr;
+    if (cy->n < 2 || size < 2) return 0;
+    int at = pmu_text_put(size, 0, snprintf(out, (size_t)size, "[perf][pmu] fit %s n=%u instr=%.0f/%u/%u cycles=%.0f/%u/%u own=%.0f +%.2f per instr r=%.2f",
+        pmuKindName[kind], cy->n, pmu_fit_mean_x(cy), cy->xmin, cy->xmax,
+        pmu_fit_mean_y(cy), cy->ymin, cy->ymax, pmu_fit_at(cy, cy->xmin), pmu_fit_slope(cy), pmu_fit_r(cy)));
+    for (int w = 0; w < PMU_WAKERS; w++) {
+        const PmuFit *wf = &k->instrByWake[w];
+        at = pmu_text_put(size, at, snprintf(out + at, (size_t)(size - at), " | %s (core %d) wakes=%.2f/%u/%u instr each=%.0f r=%.2f",
+            pmuWakerName[w], wakerCore[w], pmu_fit_mean_x(wf), wf->xmin, wf->xmax, pmu_fit_slope(wf), pmu_fit_r(wf)));
+    }
+    return at;
+}
+
+// the next line of a kind's events, from *event on (start at 0): each as
+// average/least/most over its frames, the line read at the kind's fewest
+// instructions ("own") and what a thousand more instructions add. Moves
+// *event past what it wrote; 0 when no event is left.
+static inline int pmu_text_fit_events(const PmuProfile *p, int kind, int *event, char *out, int size)
+{
+    const PmuKind *k = &p->k[kind];
+    int at = 0, wrote = 0;
+    if (size < 2) return 0;
+    for (; *event < PMU_EVENTS && wrote < PMU_FIT_EVENTS_A_LINE; (*event)++) {
+        const PmuFit *f = &k->eventByInstr[*event];
+        if (f->n < 2) continue;
+        if (!wrote) at = pmu_text_put(size, 0, snprintf(out, (size_t)size, "[perf][pmu] fit %s", pmuKindName[kind]));
+        at = pmu_text_put(size, at, snprintf(out + at, (size_t)(size - at), " | %s[%02x] n=%u %.0f/%u/%u own=%.0f +%.1f per 1000 instr r=%.2f",
+            pmuEvents[*event].name, (unsigned)pmuEvents[*event].number, f->n, pmu_fit_mean_y(f), f->ymin, f->ymax,
+            pmu_fit_at(f, k->cyclesByInstr.xmin), pmu_fit_slope(f) * 1000.0, pmu_fit_r(f)));
+        wrote++;
+    }
+    return wrote ? at : 0;
 }
 
 #endif

@@ -706,10 +706,8 @@ void makeEmulatorMenu(std::vector<SMenuItem>& items, std::vector<SMenuTab>& menu
             AddMenuCheckbox(items, "  Test: CPU cache counters in the log"_s, g_pmuTestOn,
                 [lumaVersion]( int val ) {
                     if (!CheckAndUpdateToggle( g_pmuTestOn, val )) return;
-                    pmu_profile_window_reset(&g_pmuProf);
-                    pmu_probe_reset(&g_pmuProbes);
+                    pmu_profile_reset(&g_pmuProf);
                     if (g_pmuTestOn) {
-                        pmu3dsProbePrepare();
                         log3dsWrite("[pmu] counters on (Luma3DS %u.%u.%u)", (unsigned)(lumaVersion >> 24), (unsigned)((lumaVersion >> 16) & 0xff), (unsigned)((lumaVersion >> 8) & 0xff));
                         u32 cacheType = 0, control = 0, auxControl = 0;
                         pmu3dsConfig(&cacheType, &control, &auxControl);
@@ -4714,39 +4712,22 @@ void emulatorLoop()
                 // switch on (pmu_profile.h): per frame, each event over the
                 // frames that counted it, its MPCore number in brackets
                 if (g_pmuTestOn) {
-                    static const char *const pmuKindName[PMU_KINDS] = { "drawn", "skipped" };
-                    for (int k = 0; k < PMU_KINDS; k++) {
-                        if (!g_pmuProf.frames[k]) continue;
-                        char line[640];
-                        int at = snprintf(line, sizeof(line), "[perf][pmu] %s frames=%u per frame: cycles=%u",
-                            pmuKindName[k], g_pmuProf.frames[k], pmu_profile_cycles_avg(&g_pmuProf, k));
-                        for (int e = 0; e < PMU_EVENTS && at > 0 && at < (int)sizeof(line); e++) {
-                            if (!g_pmuProf.eventFrames[k][e]) continue;
-                            at += snprintf(line + at, sizeof(line) - at, "%s%s[%02x]=%u", (e & 1) ? " " : " | ",
-                                pmuEvents[e].name, (unsigned)pmuEvents[e].number, pmu_profile_event_avg(&g_pmuProf, k, e));
-                        }
-                        log3dsWrite("%s", line);
-                    }
+                    char line[PMU_LINE];
+                    for (int k = 0; k < PMU_KINDS; k++)
+                        if (k != PMU_KIND_SPIN && pmu_text_averages(&g_pmuProf, k, line, sizeof(line)))
+                            log3dsWrite("%s", line);
                     pmu_profile_window_reset(&g_pmuProf);
-                    // the probes, a few a report and over the whole
-                    // session: what each forces a window, then per window
-                    // the cycles and each event as average/least/most
-                    for (int n = 0; n < PMU_PROBE_LINES_PER_REPORT; n++) {
-                        const int pr = pmu_probe_report_next(&g_pmuProbes);
-                        const PmuProbeStat *cy = &g_pmuProbes.cycles[pr];
-                        if (!cy->count) continue;
-                        char line[768];
-                        int at = snprintf(line, sizeof(line), "[perf][pmu] probe %s forced=%u windows=%u cycles=%u/%u/%u",
-                            pmuProbes[pr].name, pmu_probe_forced(&pmuProbes[pr]), cy->count,
-                            pmu_probe_stat_avg(cy), cy->min, cy->max);
-                        for (int e = 0; e < PMU_PROBE_EVENTS && at > 0 && at < (int)sizeof(line); e++) {
-                            const PmuProbeStat *st = &g_pmuProbes.events[pr][e];
-                            if (!st->count) continue;
-                            at += snprintf(line + at, sizeof(line) - at, " | %s[%02x]=%u/%u/%u",
-                                pmuProbeEvents[e].name, (unsigned)pmuProbeEvents[e].number,
-                                pmu_probe_stat_avg(st), st->min, st->max);
+                    // the lines (pmu_profile.h): each event against the
+                    // instructions of its frames, every PMU_FIT_FRAMES frames
+                    if (pmu_profile_fit_due(&g_pmuProf)) {
+                        const int wakerCore[PMU_WAKERS] = { (int)g_pmuWakerCore[PMU_WAKER_NDSP], (int)g_pmuWakerCore[PMU_WAKER_P3D] };
+                        for (int k = 0; k < PMU_KINDS; k++) {
+                            if (!pmu_text_fit_head(&g_pmuProf, k, wakerCore, line, sizeof(line))) continue;
+                            log3dsWrite("%s", line);
+                            for (int e = 0; pmu_text_fit_events(&g_pmuProf, k, &e, line, sizeof(line)); )
+                                log3dsWrite("%s", line);
                         }
-                        log3dsWrite("%s", line);
+                        pmu_profile_fit_reset(&g_pmuProf);
                     }
                 }
 #ifdef PROBE_CORE
