@@ -12,7 +12,7 @@
 // every start.
 
 extern PmuProfile g_pmuProf;
-extern PmuSpin    g_pmuSpin;
+extern PmuProbes  g_pmuProbes;
 extern bool       g_pmuTestOn;     // the menu's switch, this session only
 
 // Luma3DS's kernel extension answers (false on a console without it and in
@@ -25,10 +25,11 @@ void pmu3dsStart(unsigned event0, unsigned event1);
 void pmu3dsRead(u32 *cycles, u32 *count0, u32 *count1);
 // counters off
 void pmu3dsStop(void);
-// the loop with nothing to miss (pmu_profile.h): two instructions, this many times
-void pmu3dsSpin(u32 iterations);
-// the same with six moves before them: eight instructions a turn
-void pmu3dsSpinLong(u32 iterations);
+// the probes of pmu_profile.h. Prepare takes the buffer of the data probes
+// (once; the switch calls it); Run executes one probe's window and is false
+// when the probe cannot run (a data probe without the buffer)
+void pmu3dsProbePrepare(void);
+bool pmu3dsProbeRun(const PmuProbeDef *probe);
 // how the processor is set up (read only): the Cache Type Register, the
 // Control Register and the Auxiliary Control Register, whose low bits
 // switch the return stack (0), the dynamic (1) and the static (2) branch

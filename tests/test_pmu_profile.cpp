@@ -69,63 +69,113 @@ TEST_CASE("pmu profile: the window reset keeps the turns") {
     CHECK(pmu_profile_begin(&p, true) == 1);   // the next pair, not the first again
 }
 
-TEST_CASE("pmu spin: one frame in PMU_SPIN_PERIOD spins, and the pairs take turns") {
-    PmuSpin s; memset(&s, 0, sizeof(s));
-    int spins = 0, seen[PMU_SPIN_PAIRS] = {};
-    for (int f = 0; f < PMU_SPIN_PERIOD * PMU_SPIN_PAIRS * 3; f++) {
-        if (!pmu_spin_due(&s)) continue;
-        spins++;
-        seen[pmu_spin_begin(&s)]++;
-        pmu_spin_end(&s, 100, 1, 2, 50);
+TEST_CASE("pmu probes: one frame in PMU_PROBE_PERIOD runs one, and every probe meets every pair equally") {
+    PmuProbes s; memset(&s, 0, sizeof(s));
+    static int seen[PMU_PROBES][PMU_PROBE_PAIRS];
+    memset(seen, 0, sizeof(seen));
+    int windows = 0;
+    for (int f = 0; f < PMU_PROBE_PERIOD * PMU_PROBES * PMU_PROBE_PAIRS * 2; f++) {
+        if (!pmu_probe_due(&s)) continue;
+        int probe = -1, pair = -1;
+        pmu_probe_begin(&s, &probe, &pair);
+        REQUIRE(probe >= 0); REQUIRE(probe < PMU_PROBES);
+        REQUIRE(pair >= 0);  REQUIRE(pair < PMU_PROBE_PAIRS);
+        seen[probe][pair]++;
+        windows++;
+        pmu_probe_end(&s, 100, 1, 2);
     }
-    CHECK(spins == PMU_SPIN_PAIRS * 3);
-    for (int i = 0; i < PMU_SPIN_PAIRS; i++) CHECK(seen[i] == 3);
+    CHECK(windows == PMU_PROBES * PMU_PROBE_PAIRS * 2);
+    for (int pr = 0; pr < PMU_PROBES; pr++)
+        for (int pa = 0; pa < PMU_PROBE_PAIRS; pa++) CHECK(seen[pr][pa] == 2);
 }
 
-TEST_CASE("pmu spin: average, least and most of each event over the windows that counted it") {
-    PmuSpin s; memset(&s, 0, sizeof(s));
+TEST_CASE("pmu probes: average, least and most per probe and event, over the windows that counted it") {
+    PmuProbes s; memset(&s, 0, sizeof(s));
     const unsigned cycles[3] = { 3000, 2400, 2700 }, first[3] = { 50, 10, 30 };
-    for (int w = 0; w < 3 * PMU_SPIN_PAIRS; w++) {
-        const int pair = pmu_spin_begin(&s);
-        // pair 0 gets the three values, the others a constant
-        if (pair == 0) pmu_spin_end(&s, cycles[w / PMU_SPIN_PAIRS], first[w / PMU_SPIN_PAIRS], 7, 900 + 100u * (unsigned)w);
-        else           pmu_spin_end(&s, 2500, 4, 4, 1500);
+    int round = 0;
+    for (int w = 0; w < PMU_PROBES * PMU_PROBE_PAIRS * 3; w++) {
+        int probe, pair;
+        pmu_probe_begin(&s, &probe, &pair);
+        // probe 1 with pair 0 gets the three values, everything else a constant
+        if (probe == 1 && pair == 0) { pmu_probe_end(&s, cycles[round], first[round], 7); round++; }
+        else                         pmu_probe_end(&s, 2500, 4, 4);
     }
-    CHECK(s.windows == 3u * PMU_SPIN_PAIRS);
-    CHECK(s.minCycles == 2400);
-    CHECK(s.minLongCycles == 900);
-    CHECK(pmu_spin_long_cycles_avg(&s) == (900u + 1100u + 1300u + 1500u * 3u * (PMU_SPIN_PAIRS - 1)) / (3u * PMU_SPIN_PAIRS));
-    CHECK(s.count[0] == 3);
-    CHECK(pmu_spin_event_avg(&s, 0) == 30);
-    CHECK(s.min[0] == 10);
-    CHECK(s.max[0] == 50);
-    CHECK(pmu_spin_event_avg(&s, 1) == 7);
-    CHECK(s.min[1] == 7);
-    CHECK(s.max[1] == 7);
-    CHECK(pmu_spin_event_avg(&s, 2) == 4);
+    REQUIRE(round == 3);
+    // the cycles are the probe's, whatever the pair
+    CHECK(s.cycles[1].count == 3u * PMU_PROBE_PAIRS);
+    CHECK(s.cycles[1].min == 2400);
+    CHECK(s.cycles[1].max == 3000);
+    CHECK(pmu_probe_stat_avg(&s.cycles[1]) == (3000u + 2400u + 2700u + 2500u * 3u * (PMU_PROBE_PAIRS - 1)) / (3u * PMU_PROBE_PAIRS));
+    CHECK(s.events[1][0].count == 3);
+    CHECK(pmu_probe_stat_avg(&s.events[1][0]) == 30);
+    CHECK(s.events[1][0].min == 10);
+    CHECK(s.events[1][0].max == 50);
+    CHECK(pmu_probe_stat_avg(&s.events[1][1]) == 7);
+    CHECK(s.events[1][2].count == 3);
+    CHECK(pmu_probe_stat_avg(&s.events[1][2]) == 4);
+    // another probe saw none of it
+    CHECK(s.cycles[0].min == 2500);
+    CHECK(s.events[0][0].max == 4);
+    CHECK(pmu_probe_stat_avg(&s.events[2][PMU_PROBE_EVENTS - 1]) == 4);
 }
 
-TEST_CASE("pmu spin: a report empties the window and keeps the turns") {
-    PmuSpin s; memset(&s, 0, sizeof(s));
-    for (int f = 0; f < PMU_SPIN_PERIOD; f++)
-        if (pmu_spin_due(&s)) { pmu_spin_begin(&s); pmu_spin_end(&s, 900, 5, 6, 700); }
-    CHECK(s.windows == 1);
-    pmu_spin_window_reset(&s);
-    CHECK(s.windows == 0);
-    CHECK(pmu_spin_cycles_avg(&s) == 0);
-    CHECK(pmu_spin_long_cycles_avg(&s) == 0);
-    CHECK(pmu_spin_event_avg(&s, 0) == 0);
-    CHECK(s.frame == (unsigned)PMU_SPIN_PERIOD);
-    // the next window is the other pair's, and its least is its own
-    for (int f = 0; f < PMU_SPIN_PERIOD; f++)
-        if (pmu_spin_due(&s)) { CHECK(pmu_spin_begin(&s) == 1 % PMU_SPIN_PAIRS); pmu_spin_end(&s, 1200, 8, 9, 800); }
-    CHECK(s.minCycles == 1200);
-    CHECK(s.minLongCycles == 800);
-    CHECK(s.min[2 % PMU_SPIN_EVENTS] == 8);
+TEST_CASE("pmu probes: the report lines take turns through the probes, and the switch starts over") {
+    PmuProbes s; memset(&s, 0, sizeof(s));
+    for (int n = 0; n < PMU_PROBES * 2; n++) CHECK(pmu_probe_report_next(&s) == n % PMU_PROBES);
+    for (int f = 0; f < PMU_PROBE_PERIOD * 3; f++)
+        if (pmu_probe_due(&s)) { int a, b; pmu_probe_begin(&s, &a, &b); pmu_probe_end(&s, 900, 5, 6); }
+    CHECK(s.cycles[0].count == 1);
+    pmu_probe_reset(&s);
+    CHECK(s.frame == 0);
+    CHECK(s.turn == 0);
+    CHECK(s.cycles[0].count == 0);
+    CHECK(pmu_probe_stat_avg(&s.events[0][0]) == 0);
+    CHECK(pmu_probe_report_next(&s) == 0);
 }
 
-TEST_CASE("pmu spin: the loop's own instructions are two an iteration and the return") {
-    CHECK(PMU_SPIN_OWN_INSTR == PMU_SPIN_ITERATIONS * 2u + 1u);
-    // the long loop: the same instructions, a quarter of the branches
-    CHECK(PMU_SPIN_LONG_ITERATIONS * 8u == PMU_SPIN_ITERATIONS * 2u);
+TEST_CASE("pmu probes: what each forces, and that it cannot fit where it must not") {
+    // the sleds: more lines to a set than the 16 KB 4-way cache has ways,
+    // for every line executed and, in the jump sled, every line jumped over
+    const int sets = 16 * 1024 / 4 / 32, ways = 4;
+    CHECK(PMU_SLED_LINES % sets == 0);
+    CHECK(PMU_SLED_LINES / sets > ways);
+    CHECK((PMU_SLED_LINES / 2) / (sets / 2) > ways);
+    CHECK(PMU_SLED_BYTES == 24576);   // the constant in the jump sled's last line
+    for (int i = 0; i < PMU_PROBES; i++) {
+        const PmuProbeDef *d = &pmuProbes[i];
+        CHECK(pmu_probe_forced(d) > 2000u);
+        switch (d->run) {
+            case PMU_RUN_SPIN: CHECK(pmu_probe_forced(d) == d->a * 8u + 1u); break;
+            case PMU_RUN_SEQ:
+                CHECK(pmu_probe_forced(d) == d->a * 768u);
+                CHECK(d->b >= 1u);                       // the wait counts down to zero
+                break;
+            case PMU_RUN_JUMP:
+                CHECK(pmu_probe_forced(d) == d->a * 384u);
+                CHECK(d->b <= 6u); CHECK(d->b % 2u == 0u);   // the line has four exits
+                break;
+            default: {
+                CHECK(d->run == PMU_RUN_WALK);
+                CHECK(pmu_probe_forced(d) == d->a * d->c);
+                // the last load is inside the buffer
+                CHECK((d->a - 1u) * d->b + 4u <= (unsigned)PMU_WALK_BYTES);
+                if (d->b == (unsigned)PMU_WALK_PAGE_STEP) {
+                    // a MicroTLB probe: a page a load, and no two loads in one set
+                    CHECK(d->a <= (unsigned)PMU_WALK_MAX_PAGES);
+                    CHECK((d->a - 1u) * 32u < 4096u);
+                } else {
+                    // the data walk: a line a load, six to a set
+                    CHECK(d->b == 32u);
+                    CHECK(d->a / (unsigned)sets > (unsigned)ways);
+                }
+            } break;
+        }
+    }
+    // the events of the probes are the MPCore's numbers of the frame's table
+    for (int e = 0; e < PMU_PROBE_EVENTS; e++) {
+        bool found = false;
+        for (int k = 0; k < PMU_EVENTS; k++)
+            if (pmuEvents[k].number == pmuProbeEvents[e].number && strcmp(pmuEvents[k].name, pmuProbeEvents[e].name) == 0) found = true;
+        CHECK(found);
+    }
 }

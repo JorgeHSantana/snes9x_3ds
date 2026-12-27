@@ -109,114 +109,165 @@ static inline void pmu_profile_window_reset(PmuProfile *p)
 }
 
 // ---------------------------------------------------------------------------
-// What else runs on the core's processor while a frame is counted.
+// Probes: the counters around code whose misses are known beforehand.
 //
-// The counters do not know threads: they count whatever the processor runs
-// between the two reads, the kernel's interrupt handlers and the other
-// threads of that processor included. A trace of the core alone, run
-// through a model of the instruction cache (tools/icache-sim), explains a
-// third of the misses the console counts a frame. To tell how much of the
-// rest is not the core's, every PMU_SPIN_PERIOD frames the counters are
-// read around a loop that has nothing to miss: two instructions on one
-// cache line, PMU_SPIN_ITERATIONS times. Every miss counted there, and
-// every instruction above PMU_SPIN_OWN_INSTR, belongs to somebody else.
-// The least disturbed window of a report (the minimum) is the cost of the
-// reads themselves.
+// A trace of the core alone, run through a model of the caches
+// (tools/icache-sim), explains about 40% of the misses the console counts on
+// the same parked scene (2026-12-27: 12.0 thousand instruction misses a
+// drawn frame against 4 to 5; 7.1 thousand load misses against 3.8; 5.7
+// thousand data MicroTLB misses against 2.0), while the instruction
+// MicroTLB agrees. Before the model can choose what to change in the core,
+// the difference has to be given a cause, and each candidate has a probe:
 //
-// The console's answer (2026-12-27, 800,000 iterations): some 60 thousand
-// instructions and a thousand misses of others in 16 ms, a twentieth of
-// what a frame of the core misses. And the loop took 5.1 cycles a turn,
-// the manual's figure for a taken branch predicted statically (4 cycles)
-// rather than by the branch target cache (0 or 1). So a second loop with
-// the same number of instructions and a quarter of the branches runs right
-// after it (PMU_SPIN_LONG_ITERATIONS turns of eight instructions): the two
-// cycle counts give what a taken branch costs, apart from the instructions.
+//  - what a count means and what a miss costs: a run of code longer than the
+//    cache, executed line after line (seq), and a buffer longer than the
+//    cache, read once a line (dwalk). Every line is a miss, so count /
+//    forced is the counter's scale and cycles / forced the cost;
+//  - what the other code on this processor adds when its lines are cold: the
+//    same run with a wait in each line (seq_slow). The same misses of its
+//    own in four times the time: the extra ones came with the time;
+//  - lines fetched down a path not taken: lines that jump over the next one
+//    with a branch the processor cannot guess, 0, 2, 4 or 6 instructions
+//    before the line's end (jump_*). A fetch that ran past the branch into
+//    the skipped line shows as two misses a line instead of one;
+//  - the size of the data MicroTLB: one load in each of N pages, round and
+//    round (dtlb*). No misses while the pages fit, one a load when not;
+//  - spin8, the loop with nothing to miss of the earlier rounds: the others'
+//    instructions in a window, and their misses when their lines stay warm.
+//    (Its two-instruction ancestor took 5 cycles a turn and this one 7 for
+//    eight instructions: a predicted branch is free, and the Auxiliary
+//    Control Register read 2f, every prediction on.)
+//
+// One window every PMU_PROBE_PERIOD frames, probes and event pairs taking
+// turns; the sums are never reset, so every report line is over the whole
+// session and the last ones are the best.
 
-enum { PMU_SPIN_PERIOD = 64, PMU_SPIN_PAIRS = 2, PMU_SPIN_EVENTS = PMU_SPIN_PAIRS * 2 };
-#define PMU_SPIN_ITERATIONS      200000u
-#define PMU_SPIN_OWN_INSTR       (PMU_SPIN_ITERATIONS * 2u + 1u)   // subs, bne; and the return
-#define PMU_SPIN_LONG_ITERATIONS (PMU_SPIN_ITERATIONS / 4u)        // six moves, subs, bne
+enum { PMU_PROBE_PERIOD = 8, PMU_PROBE_PAIRS = 5, PMU_PROBE_EVENTS = PMU_PROBE_PAIRS * 2 };
 
-static const PmuEvent pmuSpinEvents[PMU_SPIN_EVENTS] = {
-    { 0x08, "instr" },
+// the two sleds of 3dspmu.cpp: 32-byte lines, six to a set of a 16 KB 4-way
+// cache, so going round them never finds a line still there
+enum { PMU_SLED_LINES = 768, PMU_SLED_BYTES = PMU_SLED_LINES * 32 };
+// the buffer of the data probes: one page and one line a step, so the loads
+// of the MicroTLB probes fall in different pages and in different sets
+enum { PMU_WALK_PAGE_STEP = 4096 + 32, PMU_WALK_MAX_PAGES = 40,
+       PMU_WALK_BYTES = PMU_WALK_MAX_PAGES * PMU_WALK_PAGE_STEP };
+
+enum { PMU_RUN_SPIN = 0, PMU_RUN_SEQ, PMU_RUN_JUMP, PMU_RUN_WALK };
+
+struct PmuProbeDef {
+    const char   *name;
+    unsigned char run;
+    // spin: turns, -, -            seq:  passes, turns of the wait in a line, -
+    // jump: passes, instructions left in the line after the branch, -
+    // walk: loads a pass, bytes from one to the next, passes
+    unsigned      a, b, c;
+};
+
+static const PmuProbeDef pmuProbes[] = {
+    { "spin8",      PMU_RUN_SPIN, 50000, 0, 0 },
+    { "seq",        PMU_RUN_SEQ,  3, 1, 0 },
+    { "seq_slow",   PMU_RUN_SEQ,  3, 40, 0 },
+    { "jump_0left", PMU_RUN_JUMP, 6, 0, 0 },
+    { "jump_2left", PMU_RUN_JUMP, 6, 2, 0 },
+    { "jump_4left", PMU_RUN_JUMP, 6, 4, 0 },
+    { "jump_6left", PMU_RUN_JUMP, 6, 6, 0 },
+    { "dwalk",      PMU_RUN_WALK, PMU_SLED_LINES, 32, 3 },
+    { "dtlb9",      PMU_RUN_WALK,  9, PMU_WALK_PAGE_STEP, 256 },
+    { "dtlb15",     PMU_RUN_WALK, 15, PMU_WALK_PAGE_STEP, 154 },
+    { "dtlb24",     PMU_RUN_WALK, 24, PMU_WALK_PAGE_STEP, 96 },
+    { "dtlb31",     PMU_RUN_WALK, 31, PMU_WALK_PAGE_STEP, 74 },
+    { "dtlb40",     PMU_RUN_WALK, 40, PMU_WALK_PAGE_STEP, 58 },
+};
+enum { PMU_PROBES = sizeof(pmuProbes) / sizeof(pmuProbes[0]) };
+
+// what a window of the probe forces: instructions of the spin, lines
+// executed of a sled (the jump sled executes every other line), loads
+static inline unsigned pmu_probe_forced(const PmuProbeDef *d)
+{
+    switch (d->run) {
+        case PMU_RUN_SPIN: return d->a * 8u + 1u;
+        case PMU_RUN_SEQ:  return d->a * (unsigned)PMU_SLED_LINES;
+        case PMU_RUN_JUMP: return d->a * (unsigned)(PMU_SLED_LINES / 2);
+        default:           return d->a * d->c;
+    }
+}
+
+static const PmuEvent pmuProbeEvents[PMU_PROBE_EVENTS] = {
     { 0x00, "imiss" },
     { 0x01, "ifetch_stall_cyc" },
+    { 0x08, "instr" },
+    { 0x11, "extmem" },
     { 0x0B, "dread_miss" },
+    { 0x04, "dutlb_miss" },
+    { 0x03, "iutlb_miss" },
+    { 0x02, "dep_stall_cyc" },
+    { 0x10, "tlb_miss" },
+    { 0x0D, "dwrite_miss" },
 };
 
-struct PmuSpin {
-    unsigned           frame;                    // never reset: frames seen
-    unsigned           turn;                     // never reset: whose pair is next
-    unsigned char      pair;                     // of the window under way
-    // the report
-    unsigned           windows;
-    unsigned long long cycles;
-    unsigned           minCycles;
-    unsigned long long longCycles;               // the eight-instruction loop
-    unsigned           minLongCycles;
-    unsigned           count[PMU_SPIN_EVENTS];
-    unsigned long long sum[PMU_SPIN_EVENTS];
-    unsigned           min[PMU_SPIN_EVENTS];
-    unsigned           max[PMU_SPIN_EVENTS];
+struct PmuProbeStat {
+    unsigned           count;
+    unsigned long long sum;
+    unsigned           min, max;
 };
 
-// once a frame: true on the frame that spins
-static inline bool pmu_spin_due(PmuSpin *s)
+struct PmuProbes {
+    unsigned      frame;                  // frames seen
+    unsigned      turn;                   // windows begun
+    unsigned char probe, pair;            // of the window under way
+    unsigned      reported;               // report lines written
+    PmuProbeStat  cycles[PMU_PROBES];
+    PmuProbeStat  events[PMU_PROBES][PMU_PROBE_EVENTS];
+};
+
+// once a frame: true on the frame that runs a probe
+static inline bool pmu_probe_due(PmuProbes *s)
 {
-    return (++s->frame % PMU_SPIN_PERIOD) == 0;
+    return (++s->frame % PMU_PROBE_PERIOD) == 0;
 }
 
-// a window starts: returns the pair to count on it
-static inline int pmu_spin_begin(PmuSpin *s)
+// a window starts: every probe in turn with one pair, then with the next
+static inline void pmu_probe_begin(PmuProbes *s, int *probe, int *pair)
 {
-    s->pair = (unsigned char)(s->turn++ % PMU_SPIN_PAIRS);
-    return s->pair;
+    const unsigned t = s->turn++;
+    s->probe = (unsigned char)(t % PMU_PROBES);
+    s->pair  = (unsigned char)((t / PMU_PROBES) % PMU_PROBE_PAIRS);
+    *probe = s->probe;
+    *pair = s->pair;
 }
 
-static inline void pmu_spin_add_event(PmuSpin *s, int e, unsigned v)
+static inline void pmu_probe_stat_add(PmuProbeStat *st, unsigned v)
 {
-    if (!s->count[e] || v < s->min[e]) s->min[e] = v;
-    if (!s->count[e] || v > s->max[e]) s->max[e] = v;
-    s->count[e]++;
-    s->sum[e] += v;
+    if (!st->count || v < st->min) st->min = v;
+    if (!st->count || v > st->max) st->max = v;
+    st->count++;
+    st->sum += v;
 }
 
-// longCycles: what the eight-instruction loop took, counted on its own
-static inline void pmu_spin_end(PmuSpin *s, unsigned cycles, unsigned count0, unsigned count1, unsigned longCycles)
+static inline void pmu_probe_end(PmuProbes *s, unsigned cycles, unsigned count0, unsigned count1)
 {
-    if (!s->windows || cycles < s->minCycles) s->minCycles = cycles;
-    if (!s->windows || longCycles < s->minLongCycles) s->minLongCycles = longCycles;
-    s->windows++;
-    s->cycles += cycles;
-    s->longCycles += longCycles;
-    pmu_spin_add_event(s, s->pair * 2, count0);
-    pmu_spin_add_event(s, s->pair * 2 + 1, count1);
+    pmu_probe_stat_add(&s->cycles[s->probe], cycles);
+    pmu_probe_stat_add(&s->events[s->probe][s->pair * 2], count0);
+    pmu_probe_stat_add(&s->events[s->probe][s->pair * 2 + 1], count1);
 }
 
-static inline unsigned pmu_spin_cycles_avg(const PmuSpin *s)
+static inline unsigned pmu_probe_stat_avg(const PmuProbeStat *st)
 {
-    return s->windows ? (unsigned)(s->cycles / s->windows) : 0;
+    return st->count ? (unsigned)(st->sum / st->count) : 0;
 }
 
-static inline unsigned pmu_spin_long_cycles_avg(const PmuSpin *s)
+// a report writes this many probes' lines, the probes taking turns
+enum { PMU_PROBE_LINES_PER_REPORT = 3 };
+static inline int pmu_probe_report_next(PmuProbes *s)
 {
-    return s->windows ? (unsigned)(s->longCycles / s->windows) : 0;
+    return (int)(s->reported++ % PMU_PROBES);
 }
 
-static inline unsigned pmu_spin_event_avg(const PmuSpin *s, int e)
+// the switch went on: everything from the start
+static inline void pmu_probe_reset(PmuProbes *s)
 {
-    return s->count[e] ? (unsigned)(s->sum[e] / s->count[e]) : 0;
-}
-
-// a report was written: the window starts again (frame and turn go on)
-static inline void pmu_spin_window_reset(PmuSpin *s)
-{
-    s->windows = 0;
-    s->cycles = 0;
-    s->minCycles = 0;
-    s->longCycles = 0;
-    s->minLongCycles = 0;
-    for (int e = 0; e < PMU_SPIN_EVENTS; e++) { s->count[e] = 0; s->sum[e] = 0; s->min[e] = 0; s->max[e] = 0; }
+    const PmuProbes zero = {};
+    *s = zero;
 }
 
 #endif
