@@ -1131,15 +1131,20 @@ void impl3dsRunOneFrame(bool firstFrame, bool skipDrawingFrame, bool presentDimm
 	// (their two thousand trips into the kernel would be what is counted)
 	const bool pmuFrame = g_pmuTestOn && log3dsIsReady() && !g_coreProf.on;
 	// every 64th frame, the same counters around a loop with nothing to
-	// miss: what the rest of this processor adds to a window that long.
-	// It costs the frame some 9 ms in Old 3DS mode, test switch only.
+	// miss: what the rest of this processor adds to a window that long;
+	// then around one with the same instructions and a quarter of the
+	// branches: what a taken branch costs. Some 6 ms of that frame in Old
+	// 3DS mode, test switch only.
 	if (pmuFrame && pmu_spin_due(&g_pmuSpin)) {
 		const int pair = pmu_spin_begin(&g_pmuSpin);
-		u32 cycles = 0, count0 = 0, count1 = 0;
+		u32 cycles = 0, count0 = 0, count1 = 0, longCycles = 0, unused0 = 0, unused1 = 0;
 		pmu3dsStart(pmuSpinEvents[pair * 2].number, pmuSpinEvents[pair * 2 + 1].number);
 		pmu3dsSpin(PMU_SPIN_ITERATIONS);
 		pmu3dsRead(&cycles, &count0, &count1);
-		pmu_spin_end(&g_pmuSpin, cycles, count0, count1);
+		pmu3dsStart(pmuSpinEvents[pair * 2].number, pmuSpinEvents[pair * 2 + 1].number);
+		pmu3dsSpinLong(PMU_SPIN_LONG_ITERATIONS);
+		pmu3dsRead(&longCycles, &unused0, &unused1);
+		pmu_spin_end(&g_pmuSpin, cycles, count0, count1, longCycles);
 	}
 	if (pmuFrame) {
 		const int pair = pmu_profile_begin(&g_pmuProf, !skipDrawingFrame);

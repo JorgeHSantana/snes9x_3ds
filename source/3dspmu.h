@@ -27,7 +27,12 @@ void pmu3dsRead(u32 *cycles, u32 *count0, u32 *count1);
 void pmu3dsStop(void);
 // the loop with nothing to miss (pmu_profile.h): two instructions, this many times
 void pmu3dsSpin(u32 iterations);
-// the processor's Cache Type Register: what its first-level caches are
-u32 pmu3dsCacheType(void);
+// the same with six moves before them: eight instructions a turn
+void pmu3dsSpinLong(u32 iterations);
+// how the processor is set up (read only): the Cache Type Register, the
+// Control Register and the Auxiliary Control Register, whose low bits
+// switch the return stack (0), the dynamic (1) and the static (2) branch
+// prediction and branch folding (3)
+void pmu3dsConfig(u32 *cacheType, u32 *control, u32 *auxControl);
 
 #endif

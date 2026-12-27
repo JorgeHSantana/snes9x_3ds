@@ -76,7 +76,7 @@ TEST_CASE("pmu spin: one frame in PMU_SPIN_PERIOD spins, and the pairs take turn
         if (!pmu_spin_due(&s)) continue;
         spins++;
         seen[pmu_spin_begin(&s)]++;
-        pmu_spin_end(&s, 100, 1, 2);
+        pmu_spin_end(&s, 100, 1, 2, 50);
     }
     CHECK(spins == PMU_SPIN_PAIRS * 3);
     for (int i = 0; i < PMU_SPIN_PAIRS; i++) CHECK(seen[i] == 3);
@@ -88,11 +88,13 @@ TEST_CASE("pmu spin: average, least and most of each event over the windows that
     for (int w = 0; w < 3 * PMU_SPIN_PAIRS; w++) {
         const int pair = pmu_spin_begin(&s);
         // pair 0 gets the three values, the others a constant
-        if (pair == 0) pmu_spin_end(&s, cycles[w / PMU_SPIN_PAIRS], first[w / PMU_SPIN_PAIRS], 7);
-        else           pmu_spin_end(&s, 2500, 4, 4);
+        if (pair == 0) pmu_spin_end(&s, cycles[w / PMU_SPIN_PAIRS], first[w / PMU_SPIN_PAIRS], 7, 900 + 100u * (unsigned)w);
+        else           pmu_spin_end(&s, 2500, 4, 4, 1500);
     }
     CHECK(s.windows == 3u * PMU_SPIN_PAIRS);
     CHECK(s.minCycles == 2400);
+    CHECK(s.minLongCycles == 900);
+    CHECK(pmu_spin_long_cycles_avg(&s) == (900u + 1100u + 1300u + 1500u * 3u * (PMU_SPIN_PAIRS - 1)) / (3u * PMU_SPIN_PAIRS));
     CHECK(s.count[0] == 3);
     CHECK(pmu_spin_event_avg(&s, 0) == 30);
     CHECK(s.min[0] == 10);
@@ -106,20 +108,24 @@ TEST_CASE("pmu spin: average, least and most of each event over the windows that
 TEST_CASE("pmu spin: a report empties the window and keeps the turns") {
     PmuSpin s; memset(&s, 0, sizeof(s));
     for (int f = 0; f < PMU_SPIN_PERIOD; f++)
-        if (pmu_spin_due(&s)) { pmu_spin_begin(&s); pmu_spin_end(&s, 900, 5, 6); }
+        if (pmu_spin_due(&s)) { pmu_spin_begin(&s); pmu_spin_end(&s, 900, 5, 6, 700); }
     CHECK(s.windows == 1);
     pmu_spin_window_reset(&s);
     CHECK(s.windows == 0);
     CHECK(pmu_spin_cycles_avg(&s) == 0);
+    CHECK(pmu_spin_long_cycles_avg(&s) == 0);
     CHECK(pmu_spin_event_avg(&s, 0) == 0);
     CHECK(s.frame == (unsigned)PMU_SPIN_PERIOD);
     // the next window is the other pair's, and its least is its own
     for (int f = 0; f < PMU_SPIN_PERIOD; f++)
-        if (pmu_spin_due(&s)) { CHECK(pmu_spin_begin(&s) == 1 % PMU_SPIN_PAIRS); pmu_spin_end(&s, 1200, 8, 9); }
+        if (pmu_spin_due(&s)) { CHECK(pmu_spin_begin(&s) == 1 % PMU_SPIN_PAIRS); pmu_spin_end(&s, 1200, 8, 9, 800); }
     CHECK(s.minCycles == 1200);
+    CHECK(s.minLongCycles == 800);
     CHECK(s.min[2 % PMU_SPIN_EVENTS] == 8);
 }
 
 TEST_CASE("pmu spin: the loop's own instructions are two an iteration and the return") {
     CHECK(PMU_SPIN_OWN_INSTR == PMU_SPIN_ITERATIONS * 2u + 1u);
+    // the long loop: the same instructions, a quarter of the branches
+    CHECK(PMU_SPIN_LONG_ITERATIONS * 8u == PMU_SPIN_ITERATIONS * 2u);
 }

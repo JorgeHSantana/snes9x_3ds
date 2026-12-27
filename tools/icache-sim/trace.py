@@ -171,7 +171,7 @@ class Follower:
         import unicorn.arm_const as A
         self.U, self.A, self.g, self.tls = U, A, g, tls
 
-    def run(self, ret, max_instr):
+    def run(self, ret, max_instr, data=None):
         U, A, g = self.U, self.A, self.g
         regs, cpsr, d, fpscr = read_registers(g)
         uc = U.Uc(U.UC_ARCH_ARM, U.UC_MODE_ARM)
@@ -217,7 +217,13 @@ class Follower:
             else:
                 uc.reg_write(A.UC_ARM_REG_R0, 0)
 
+        def on_data(uc, access, address, size, value, _):
+            data.append(address)
+            data.append(size | (0x80000000 if access == U.UC_MEM_WRITE else 0))
+
         uc.hook_add(U.UC_HOOK_CODE, on_code)
+        if data is not None:
+            uc.hook_add(U.UC_HOOK_MEM_READ | U.UC_HOOK_MEM_WRITE, on_data)
         uc.hook_add(U.UC_HOOK_MEM_UNMAPPED, on_unmapped)
         uc.hook_add(U.UC_HOOK_INTR, on_interrupt)
         error = None
@@ -260,6 +266,9 @@ def main():
     ap.add_argument("--engine", choices=["unicorn", "step"])
     ap.add_argument("--verify", type=int, default=0,
                     help="unicorn: after the first frame, step the real thread this many times and compare")
+    ap.add_argument("--data", action="store_true",
+                    help="unicorn: also OUT.bin.data, every load and store as two u32 (address; size, "
+                         "bit 31 set on a store), each frame closed by two 0xffffffff")
     ap.add_argument("--symbols", default=os.path.join(REPO, "output", "syms.txt"))
     ap.add_argument("--dsx", default=os.path.join(REPO, "output", "snes9x_3ds.3dsx"))
     ap.add_argument("--max-steps", type=int, default=6_000_000, help="a frame longer than this is cut")
@@ -315,6 +324,10 @@ def main():
         svc_count, pages_max, ret = {}, 0, None
         notes = []
         t0 = time.time()
+        # the symbols the addresses mean anything with: the next build replaces output/
+        with open(args.symbols, "rb") as src, open(args.out + ".syms", "wb") as dst:
+            dst.write(src.read())
+        fdata = open(args.out + ".data", "wb") if args.data and args.engine == "unicorn" else None
         with open(args.out, "wb") as f:
             while frames < args.frames:
                 for _ in range(args.skip if frames else 0):
@@ -326,7 +339,12 @@ def main():
                         regs = read_registers(g)[0]
                         follower = Follower(g, find_tls(g, regs[13]))
                         print(f"thread-local storage at {follower.tls:#x}", flush=True)
-                    pcs, whole, error, svcs, npages, after = follower.run(ret, args.max_steps)
+                    data = [] if fdata else None
+                    pcs, whole, error, svcs, npages, after = follower.run(ret, args.max_steps, data)
+                    if fdata:
+                        fdata.write(struct.pack(f"<{len(data)}I", *data))
+                        if whole:
+                            fdata.write(struct.pack("<2I", SENTINEL, SENTINEL))
                     for number, at in svcs:
                         svc_count[(number, at)] = svc_count.get((number, at), 0) + 1
                     pages_max = max(pages_max, npages)
@@ -359,6 +377,8 @@ def main():
                         notes.append(f"verify: MISMATCH at instruction {same}: real {real[same]:#x}, "
                                      f"followed {pcs[same]:#x} (after {pcs[same - 1]:#x})")
                     print(notes[-1], flush=True)
+        if fdata:
+            fdata.close()
         syscalls = sorted(({"svc": n, "at": at, "times": c} for (n, at), c in svc_count.items()),
                           key=lambda x: -x["times"])
         json.dump({"scene": sc["_name"], "engine": args.engine, "entry": entry, "return": ret,

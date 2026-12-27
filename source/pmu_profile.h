@@ -118,14 +118,24 @@ static inline void pmu_profile_window_reset(PmuProfile *p)
 // third of the misses the console counts a frame. To tell how much of the
 // rest is not the core's, every PMU_SPIN_PERIOD frames the counters are
 // read around a loop that has nothing to miss: two instructions on one
-// cache line, PMU_SPIN_ITERATIONS times, about as long as a frame of the
-// core in Old 3DS mode. Every miss counted there, and every instruction
-// above PMU_SPIN_OWN_INSTR, belongs to somebody else. The least disturbed
-// window of a report (the minimum) is the cost of the reads themselves.
+// cache line, PMU_SPIN_ITERATIONS times. Every miss counted there, and
+// every instruction above PMU_SPIN_OWN_INSTR, belongs to somebody else.
+// The least disturbed window of a report (the minimum) is the cost of the
+// reads themselves.
+//
+// The console's answer (2026-12-27, 800,000 iterations): some 60 thousand
+// instructions and a thousand misses of others in 16 ms, a twentieth of
+// what a frame of the core misses. And the loop took 5.1 cycles a turn,
+// the manual's figure for a taken branch predicted statically (4 cycles)
+// rather than by the branch target cache (0 or 1). So a second loop with
+// the same number of instructions and a quarter of the branches runs right
+// after it (PMU_SPIN_LONG_ITERATIONS turns of eight instructions): the two
+// cycle counts give what a taken branch costs, apart from the instructions.
 
 enum { PMU_SPIN_PERIOD = 64, PMU_SPIN_PAIRS = 2, PMU_SPIN_EVENTS = PMU_SPIN_PAIRS * 2 };
-#define PMU_SPIN_ITERATIONS 800000u
-#define PMU_SPIN_OWN_INSTR  (PMU_SPIN_ITERATIONS * 2u + 1u)   // subs, bne; and the return
+#define PMU_SPIN_ITERATIONS      200000u
+#define PMU_SPIN_OWN_INSTR       (PMU_SPIN_ITERATIONS * 2u + 1u)   // subs, bne; and the return
+#define PMU_SPIN_LONG_ITERATIONS (PMU_SPIN_ITERATIONS / 4u)        // six moves, subs, bne
 
 static const PmuEvent pmuSpinEvents[PMU_SPIN_EVENTS] = {
     { 0x08, "instr" },
@@ -142,6 +152,8 @@ struct PmuSpin {
     unsigned           windows;
     unsigned long long cycles;
     unsigned           minCycles;
+    unsigned long long longCycles;               // the eight-instruction loop
+    unsigned           minLongCycles;
     unsigned           count[PMU_SPIN_EVENTS];
     unsigned long long sum[PMU_SPIN_EVENTS];
     unsigned           min[PMU_SPIN_EVENTS];
@@ -169,11 +181,14 @@ static inline void pmu_spin_add_event(PmuSpin *s, int e, unsigned v)
     s->sum[e] += v;
 }
 
-static inline void pmu_spin_end(PmuSpin *s, unsigned cycles, unsigned count0, unsigned count1)
+// longCycles: what the eight-instruction loop took, counted on its own
+static inline void pmu_spin_end(PmuSpin *s, unsigned cycles, unsigned count0, unsigned count1, unsigned longCycles)
 {
     if (!s->windows || cycles < s->minCycles) s->minCycles = cycles;
+    if (!s->windows || longCycles < s->minLongCycles) s->minLongCycles = longCycles;
     s->windows++;
     s->cycles += cycles;
+    s->longCycles += longCycles;
     pmu_spin_add_event(s, s->pair * 2, count0);
     pmu_spin_add_event(s, s->pair * 2 + 1, count1);
 }
@@ -181,6 +196,11 @@ static inline void pmu_spin_end(PmuSpin *s, unsigned cycles, unsigned count0, un
 static inline unsigned pmu_spin_cycles_avg(const PmuSpin *s)
 {
     return s->windows ? (unsigned)(s->cycles / s->windows) : 0;
+}
+
+static inline unsigned pmu_spin_long_cycles_avg(const PmuSpin *s)
+{
+    return s->windows ? (unsigned)(s->longCycles / s->windows) : 0;
 }
 
 static inline unsigned pmu_spin_event_avg(const PmuSpin *s, int e)
@@ -194,6 +214,8 @@ static inline void pmu_spin_window_reset(PmuSpin *s)
     s->windows = 0;
     s->cycles = 0;
     s->minCycles = 0;
+    s->longCycles = 0;
+    s->minLongCycles = 0;
     for (int e = 0; e < PMU_SPIN_EVENTS; e++) { s->count[e] = 0; s->sum[e] = 0; s->min[e] = 0; s->max[e] = 0; }
 }
 

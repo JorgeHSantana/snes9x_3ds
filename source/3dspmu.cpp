@@ -27,12 +27,15 @@ static s32 pmuKernelRead(void)
     return 0;
 }
 
-// CP15 c0, c0, 1: the Cache Type Register (read only)
-static s32 pmuKernelReadCacheType(void)
+// CP15 c0, c0, 1: the Cache Type Register; c1, c0, 0 and 1: the Control
+// and the Auxiliary Control Register. Read, never written.
+static s32 pmuKernelReadConfig(void)
 {
-    u32 v;
-    __asm__ volatile("mrc p15, 0, %0, c0, c0, 1" : "=r"(v));
-    s_count0 = v;
+    u32 a, b, c;
+    __asm__ volatile("mrc p15, 0, %0, c0, c0, 1" : "=r"(a));
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(b));
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 1" : "=r"(c));
+    s_count0 = a; s_count1 = b; s_cycles = c;
     return 0;
 }
 
@@ -74,10 +77,23 @@ void __attribute__((naked, noinline)) pmu3dsSpin(u32 iterations)
             "bx lr\n");
 }
 
-u32 pmu3dsCacheType(void)
+void __attribute__((naked, noinline)) pmu3dsSpinLong(u32 iterations)
 {
-    pmuCustomBackdoor(pmuKernelReadCacheType);
-    return s_count0;
+    __asm__("1: mov r1, r1\n"
+            "mov r1, r1\n"
+            "mov r1, r1\n"
+            "mov r1, r1\n"
+            "mov r1, r1\n"
+            "mov r1, r1\n"
+            "subs r0, r0, #1\n"
+            "bne 1b\n"
+            "bx lr\n");
+}
+
+void pmu3dsConfig(u32 *cacheType, u32 *control, u32 *auxControl)
+{
+    pmuCustomBackdoor(pmuKernelReadConfig);
+    *cacheType = s_count0; *control = s_count1; *auxControl = s_cycles;
 }
 
 void pmu3dsStop(void)

@@ -108,7 +108,7 @@ def misses(entries, policy, kb=16, ways=WAYS):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("trace")
-    ap.add_argument("--symbols", default=os.path.join(REPO, "output", "syms.txt"))
+    ap.add_argument("--symbols", help="default: TRACE.bin.syms, the copy trace.py keeps, else output/syms.txt")
     ap.add_argument("--remap", help="symbols of the layout to move the trace to")
     ap.add_argument("--top", type=int, default=30)
     args = ap.parse_args()
@@ -116,6 +116,8 @@ def main():
     meta = json.load(open(args.trace + ".json")) if os.path.exists(args.trace + ".json") else {"scene": "?"}
     raw = open(args.trace, "rb").read()
     pcs = struct.unpack(f"<{len(raw) // 4}I", raw)
+    if not args.symbols:
+        args.symbols = args.trace + ".syms" if os.path.exists(args.trace + ".syms") else os.path.join(REPO, "output", "syms.txt")
     syms = Symbols(args.symbols)
 
     frames, cur = [], []
