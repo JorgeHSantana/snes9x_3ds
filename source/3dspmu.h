@@ -44,6 +44,9 @@ static inline void pmu3dsNoteWake(int who)
 }
 // the wakes of the window that pmu3dsRead closed
 void pmu3dsWakes(unsigned *wakes);
+// the wakers are asked for their core again (one of them changes thread
+// when the P3D stamp changes hands)
+void pmu3dsCensusRestart(void);
 
 // how the processor is set up (read only): the Cache Type Register, the
 // Control Register and the Auxiliary Control Register, whose low bits

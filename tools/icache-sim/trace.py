@@ -171,7 +171,7 @@ class Follower:
         import unicorn.arm_const as A
         self.U, self.A, self.g, self.tls = U, A, g, tls
 
-    def run(self, ret, max_instr, data=None):
+    def run(self, ret, max_instr, data=None, when=None):
         U, A, g = self.U, self.A, self.g
         regs, cpsr, d, fpscr = read_registers(g)
         uc = U.Uc(U.UC_ARCH_ARM, U.UC_MODE_ARM)
@@ -220,6 +220,7 @@ class Follower:
         def on_data(uc, access, address, size, value, _):
             data.append(address)
             data.append(size | (0x80000000 if access == U.UC_MEM_WRITE else 0))
+            when.append(len(pcs) - 1)
 
         uc.hook_add(U.UC_HOOK_CODE, on_code)
         if data is not None:
@@ -268,7 +269,9 @@ def main():
                     help="unicorn: after the first frame, step the real thread this many times and compare")
     ap.add_argument("--data", action="store_true",
                     help="unicorn: also OUT.bin.data, every load and store as two u32 (address; size, "
-                         "bit 31 set on a store), each frame closed by two 0xffffffff")
+                         "bit 31 set on a store), each frame closed by two 0xffffffff; and OUT.bin.when, "
+                         "for each of them which instruction of the frame made it (u32, from 0), each "
+                         "frame closed by 0xffffffff")
     ap.add_argument("--symbols", default=os.path.join(REPO, "output", "syms.txt"))
     ap.add_argument("--dsx", default=os.path.join(REPO, "output", "snes9x_3ds.3dsx"))
     ap.add_argument("--max-steps", type=int, default=6_000_000, help="a frame longer than this is cut")
@@ -309,6 +312,11 @@ def main():
         print("interrupted:", reply[:60], flush=True)
 
         def to_entry():
+            # still where the last frame was caught (Unicorn ran it, not the
+            # thread): a breakpoint there stops it again without a step, and
+            # every frame recorded would be the same one
+            if read_registers(g)[0][15] == entry:
+                g.cmd(b"s")
             r = g.cmd(b"Z0,%x,4" % entry)
             if r != b"OK":
                 raise SystemExit(f"the stub refused the breakpoint: {r!r}")
@@ -328,6 +336,7 @@ def main():
         with open(args.symbols, "rb") as src, open(args.out + ".syms", "wb") as dst:
             dst.write(src.read())
         fdata = open(args.out + ".data", "wb") if args.data and args.engine == "unicorn" else None
+        fwhen = open(args.out + ".when", "wb") if fdata else None
         with open(args.out, "wb") as f:
             while frames < args.frames:
                 for _ in range(args.skip if frames else 0):
@@ -339,12 +348,14 @@ def main():
                         regs = read_registers(g)[0]
                         follower = Follower(g, find_tls(g, regs[13]))
                         print(f"thread-local storage at {follower.tls:#x}", flush=True)
-                    data = [] if fdata else None
-                    pcs, whole, error, svcs, npages, after = follower.run(ret, args.max_steps, data)
+                    data, when = ([], []) if fdata else (None, None)
+                    pcs, whole, error, svcs, npages, after = follower.run(ret, args.max_steps, data, when)
                     if fdata:
                         fdata.write(struct.pack(f"<{len(data)}I", *data))
+                        fwhen.write(struct.pack(f"<{len(when)}I", *when))
                         if whole:
                             fdata.write(struct.pack("<2I", SENTINEL, SENTINEL))
+                            fwhen.write(struct.pack("<I", SENTINEL))
                     for number, at in svcs:
                         svc_count[(number, at)] = svc_count.get((number, at), 0) + 1
                     pages_max = max(pages_max, npages)
@@ -379,6 +390,7 @@ def main():
                     print(notes[-1], flush=True)
         if fdata:
             fdata.close()
+            fwhen.close()
         syscalls = sorted(({"svc": n, "at": at, "times": c} for (n, at), c in svc_count.items()),
                           key=lambda x: -x["times"])
         json.dump({"scene": sc["_name"], "engine": args.engine, "entry": entry, "return": ret,

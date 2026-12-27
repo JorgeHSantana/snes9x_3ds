@@ -5,7 +5,7 @@ bool       g_pmuTestOn = false;
 
 volatile bool g_pmuWindowOpen = false;
 volatile u32  g_pmuWakes[PMU_WAKERS] = {};
-volatile s32  g_pmuWakerCore[PMU_WAKERS] = { -1, -1 };
+volatile s32  g_pmuWakerCore[PMU_WAKERS] = { -1, -1, -1 };
 
 // what the two supervisor-mode routines exchange with the rest: they take
 // no arguments and call nothing
@@ -79,6 +79,11 @@ void pmu3dsRead(u32 *cycles, u32 *count0, u32 *count1)
 void pmu3dsWakes(unsigned *wakes)
 {
     for (int w = 0; w < PMU_WAKERS; w++) wakes[w] = g_pmuWakes[w];
+}
+
+void pmu3dsCensusRestart(void)
+{
+    for (int w = 0; w < PMU_WAKERS; w++) g_pmuWakerCore[w] = -1;
 }
 
 // The spin (pmu_profile.h): it calls nothing and touches no memory, so what

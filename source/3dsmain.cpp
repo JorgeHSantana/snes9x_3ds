@@ -707,6 +707,8 @@ void makeEmulatorMenu(std::vector<SMenuItem>& items, std::vector<SMenuTab>& menu
                 [lumaVersion]( int val ) {
                     if (!CheckAndUpdateToggle( g_pmuTestOn, val )) return;
                     pmu_profile_reset(&g_pmuProf);
+                    pmu3dsCensusRestart();
+                    gpu3dsPmuCensus(g_pmuTestOn, pmu_profile_p3d_mode(&g_pmuProf) == PMU_P3D_CALLBACK);
                     if (g_pmuTestOn) {
                         log3dsWrite("[pmu] counters on (Luma3DS %u.%u.%u)", (unsigned)(lumaVersion >> 24), (unsigned)((lumaVersion >> 16) & 0xff), (unsigned)((lumaVersion >> 8) & 0xff));
                         u32 cacheType = 0, control = 0, auxControl = 0;
@@ -4717,17 +4719,28 @@ void emulatorLoop()
                         if (k != PMU_KIND_SPIN && pmu_text_averages(&g_pmuProf, k, line, sizeof(line)))
                             log3dsWrite("%s", line);
                     pmu_profile_window_reset(&g_pmuProf);
-                    // the lines (pmu_profile.h): each event against the
-                    // instructions of its frames, every PMU_FIT_FRAMES frames
+                    // every PMU_FIT_FRAMES frames (pmu_profile.h): each kind's
+                    // head, the spin's lines (an event against the
+                    // instructions of its windows: only there are the extra
+                    // ones all the others') and the planes of the P3D mode
+                    // that just ran (an event against each waker's wakes);
+                    // then the P3D stamp changes hands
                     if (pmu_profile_fit_due(&g_pmuProf)) {
-                        const int wakerCore[PMU_WAKERS] = { (int)g_pmuWakerCore[PMU_WAKER_NDSP], (int)g_pmuWakerCore[PMU_WAKER_P3D] };
+                        int wakerCore[PMU_WAKERS];
+                        for (int w = 0; w < PMU_WAKERS; w++) wakerCore[w] = (int)g_pmuWakerCore[w];
+                        const int mode = pmu_profile_p3d_mode(&g_pmuProf);
                         for (int k = 0; k < PMU_KINDS; k++) {
                             if (!pmu_text_fit_head(&g_pmuProf, k, wakerCore, line, sizeof(line))) continue;
                             log3dsWrite("%s", line);
-                            for (int e = 0; pmu_text_fit_events(&g_pmuProf, k, &e, line, sizeof(line)); )
+                            if (k == PMU_KIND_SPIN)
+                                for (int e = 0; pmu_text_fit_events(&g_pmuProf, k, &e, line, sizeof(line)); )
+                                    log3dsWrite("%s", line);
+                            for (int i = 0; pmu_text_wakes(&g_pmuProf, k, mode, &i, line, sizeof(line)); )
                                 log3dsWrite("%s", line);
                         }
                         pmu_profile_fit_reset(&g_pmuProf);
+                        pmu3dsCensusRestart();
+                        gpu3dsPmuCensus(true, pmu_profile_p3d_mode(&g_pmuProf) == PMU_P3D_CALLBACK);
                     }
                 }
 #ifdef PROBE_CORE

@@ -2,6 +2,7 @@
 #define PMU_PROFILE_H
 
 #include <stdio.h>
+#include <string.h>
 
 // What the processor's own counters say about a frame of the SNES core.
 //
@@ -25,11 +26,21 @@
 // Why the instructions on every frame: the counters count whatever the
 // processor runs between the two readings, the core and whoever took the
 // processor from it (interrupts, the kernel, the threads above the main
-// one). On a parked scene the core runs the same instructions frame after
-// frame, so a frame with more of them is a frame with more of the others',
-// and how an event grows with them says what the others cost: the straight
-// line through the frames (PmuFit), read at the fewest instructions seen,
-// is the core's own count.
+// one). In the spin's window (below) the instructions beyond its own are
+// the others', all of them, and the straight line through its windows
+// (PmuFit) says what one of them brings. In the core's window that line
+// says little: the console log of 2026-12-27 (1d2417d) shows that the
+// core's own instructions change from frame to frame even on a parked
+// scene, so a frame with more instructions is not a frame with more of
+// the others'.
+//
+// What does separate them in the core's window: how many times the others
+// came in. The sound frame and the GPU's interrupts arrive when they
+// arrive, whatever the core is doing, so the frames with one more wake are
+// the frames with one more visit, and the plane through the frames
+// (PmuWakeFit: an event against the wakes of each waker) gives what a
+// visit costs there, where it finds the caches full of the core's lines,
+// and what a frame with no visit would count.
 //
 // Event numbers are the ARM11 MPCore's (its Technical Reference Manual,
 // "Performance Monitor Control Register"); the ARM1136's table differs.
@@ -60,8 +71,19 @@ enum { PMU_EVENTS = sizeof(pmuEvents) / sizeof(pmuEvents[0]) };
 
 // who else we can see taking the processor inside a window: the threads of
 // ours that wake above the main one (3dspmu.h counts their wakes)
-enum { PMU_WAKER_NDSP = 0, PMU_WAKER_P3D, PMU_WAKERS };
-static const char *const pmuWakerName[PMU_WAKERS] = { "ndsp", "p3d" };
+// (ndsp: libctru's sound thread, once a sound frame; p3d: the GPU finished
+// a command list; gsp: its other interrupts that have no owner here, the
+// fills, the transfer to the screen and the DMA)
+enum { PMU_WAKER_NDSP = 0, PMU_WAKER_P3D, PMU_WAKER_GSP, PMU_WAKERS };
+static const char *const pmuWakerName[PMU_WAKERS] = { "ndsp", "p3d", "gsp" };
+
+// Who stamps the time of a P3D interrupt (the GPU's busy time): a thread of
+// ours above the main one, as always, or the callback libctru's GSP thread
+// runs anyway. The second is one thread less to switch to at every
+// interrupt. With the switch on the two take turns, a report of the lines
+// each, so that the same session says what the thread costs.
+enum { PMU_P3D_THREAD = 0, PMU_P3D_CALLBACK, PMU_P3D_MODES };
+static const char *const pmuP3dModeName[PMU_P3D_MODES] = { "thread", "callback" };
 
 // the control register for a frame: both events chosen, the three counters
 // zeroed and running, their overflow flags cleared and their interrupts off
@@ -125,6 +147,73 @@ static inline double pmu_fit_r(const PmuFit *f)
 }
 
 // ---------------------------------------------------------------------------
+// The plane y = none + each[0] w0 + each[1] w1 + ... through the frames
+// given: y against the wakes of each waker, by least squares. y is summed
+// as its distance to the first frame's, like PmuFit; the wakes are small.
+struct PmuWakeFit {
+    unsigned n;
+    double   y0, sy, syy;
+    double   sw[PMU_WAKERS], sww[PMU_WAKERS][PMU_WAKERS], swy[PMU_WAKERS];
+};
+
+static inline void pmu_wake_fit_add(PmuWakeFit *f, const unsigned *wakes, unsigned y)
+{
+    if (!f->n) f->y0 = y;
+    const double dy = (double)y - f->y0;
+    f->n++;
+    f->sy += dy;  f->syy += dy * dy;
+    for (int i = 0; i < PMU_WAKERS; i++) {
+        f->sw[i] += wakes[i];
+        f->swy[i] += wakes[i] * dy;
+        for (int j = 0; j < PMU_WAKERS; j++) f->sww[i][j] += (double)wakes[i] * wakes[j];
+    }
+}
+
+static inline double pmu_wake_fit_mean(const PmuWakeFit *f) { return f->n ? f->y0 + f->sy / f->n : 0.0; }
+
+// Solves the plane. `none` is y with no wake at all, each[i] what one wake
+// of waker i adds, used[i] false for a waker whose count never changed (it
+// cannot be told from `none` and stays inside it) and `explained` the part
+// of y's variation the wakes account for, 0 to 1. False when there are too
+// few frames or when two wakers always came together.
+static inline bool pmu_wake_fit_solve(const PmuWakeFit *f, double *none, double *each, bool *used, double *explained)
+{
+    *none = pmu_wake_fit_mean(f);
+    *explained = 0.0;
+    for (int i = 0; i < PMU_WAKERS; i++) { each[i] = 0.0; used[i] = false; }
+    if (f->n < PMU_WAKERS + 2) return false;
+    double a[PMU_WAKERS][PMU_WAKERS + 1];      // the wakes' covariances beside their covariance with y
+    int    of[PMU_WAKERS], m = 0;
+    for (int i = 0; i < PMU_WAKERS; i++)
+        if (f->sww[i][i] - f->sw[i] * f->sw[i] / f->n > 1e-9) { used[i] = true; of[m++] = i; }
+    for (int r = 0; r < m; r++) {
+        for (int c = 0; c < m; c++) a[r][c] = f->sww[of[r]][of[c]] - f->sw[of[r]] * f->sw[of[c]] / f->n;
+        a[r][m] = f->swy[of[r]] - f->sw[of[r]] * f->sy / f->n;
+    }
+    for (int c = 0; c < m; c++) {              // elimination, the largest pivot of the column first
+        int best = c;
+        for (int r = c + 1; r < m; r++)
+            if ((a[r][c] < 0 ? -a[r][c] : a[r][c]) > (a[best][c] < 0 ? -a[best][c] : a[best][c])) best = r;
+        if ((a[best][c] < 0 ? -a[best][c] : a[best][c]) < 1e-9) return false;
+        for (int k = 0; k <= m; k++) { const double t = a[c][k]; a[c][k] = a[best][k]; a[best][k] = t; }
+        for (int r = 0; r < m; r++) {
+            if (r == c) continue;
+            const double q = a[r][c] / a[c][c];
+            for (int k = c; k <= m; k++) a[r][k] -= q * a[c][k];
+        }
+    }
+    double fitted = 0.0;
+    for (int r = 0; r < m; r++) {
+        each[of[r]] = a[r][m] / a[r][r];
+        *none -= each[of[r]] * f->sw[of[r]] / f->n;
+    }
+    for (int r = 0; r < m; r++) fitted += each[of[r]] * (f->swy[of[r]] - f->sw[of[r]] * f->sy / f->n);
+    const double vy = f->syy - f->sy * f->sy / f->n;
+    *explained = vy > 0.0 ? fitted / vy : 0.0;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // spin: the counters around a loop of ours with nothing to miss (eight
 // instructions on one line, the branch predicted and folded), every
 // PMU_SPIN_PERIOD frames, just before the core. Whatever it counts beyond
@@ -150,6 +239,11 @@ struct PmuKind {
     PmuFit             cyclesByInstr;              // every frame
     PmuFit             eventByInstr[PMU_EVENTS];   // the frames that counted the event
     PmuFit             instrByWake[PMU_WAKERS];    // every frame: instructions against a waker's wakes
+    // the planes: never restarted, one set for each way of stamping the
+    // P3D interrupt
+    PmuWakeFit         cyclesByWakes[PMU_P3D_MODES];
+    PmuWakeFit         instrByWakes[PMU_P3D_MODES];
+    PmuWakeFit         eventByWakes[PMU_P3D_MODES][PMU_EVENTS];
 };
 
 struct PmuProfile {
@@ -157,8 +251,15 @@ struct PmuProfile {
     unsigned char event, kind;         // of the window under way
     unsigned      frame;               // frames seen (the spin's period)
     unsigned      sinceFit;            // core windows since the lines were reported
+    unsigned      period;              // reports of the lines so far: its parity is the P3D mode
     PmuKind       k[PMU_KINDS];
 };
+
+// who stamps the P3D interrupt in the report under way
+static inline int pmu_profile_p3d_mode(const PmuProfile *p)
+{
+    return (int)(p->period % PMU_P3D_MODES);
+}
 
 // once a frame: true on the frame that spins first
 static inline bool pmu_spin_due(PmuProfile *p)
@@ -189,6 +290,10 @@ static inline void pmu_profile_end(PmuProfile *p, unsigned cycles, unsigned inst
     pmu_fit_add(&k->cyclesByInstr, instr, cycles);
     pmu_fit_add(&k->eventByInstr[e], instr, count);
     for (int w = 0; w < PMU_WAKERS; w++) pmu_fit_add(&k->instrByWake[w], wakes[w], instr);
+    const int mode = pmu_profile_p3d_mode(p);
+    pmu_wake_fit_add(&k->cyclesByWakes[mode], wakes, cycles);
+    pmu_wake_fit_add(&k->instrByWakes[mode], wakes, instr);
+    pmu_wake_fit_add(&k->eventByWakes[mode][e], wakes, count);
     if (p->kind != PMU_KIND_SPIN) p->sinceFit++;
 }
 
@@ -227,7 +332,8 @@ static inline bool pmu_profile_fit_due(const PmuProfile *p)
     return p->sinceFit >= PMU_FIT_FRAMES;
 }
 
-// the lines were reported: drawn and skipped start again, the spin goes on
+// the lines were reported: drawn and skipped start again, the spin and the
+// planes go on, and the P3D stamp changes hands
 static inline void pmu_profile_fit_reset(PmuProfile *p)
 {
     const PmuFit zero = {};
@@ -239,20 +345,20 @@ static inline void pmu_profile_fit_reset(PmuProfile *p)
         for (int w = 0; w < PMU_WAKERS; w++) k->instrByWake[w] = zero;
     }
     p->sinceFit = 0;
+    p->period++;
 }
 
 // the switch went on: everything from the start
 static inline void pmu_profile_reset(PmuProfile *p)
 {
-    const PmuProfile zero = {};
-    *p = zero;
+    memset(p, 0, sizeof(*p));      // all zeros is every field's start, and the planes are too big for a copy on the stack
 }
 
 // ---------------------------------------------------------------------------
 // The report's text. Each writes one line into `out` and returns its length,
 // 0 when there is nothing to say; a line that does not fit is cut, never
 // overrun.
-enum { PMU_LINE = 640, PMU_FIT_EVENTS_A_LINE = 3 };
+enum { PMU_LINE = 640, PMU_FIT_EVENTS_A_LINE = 3, PMU_WAKE_ITEMS_A_LINE = 2 };
 
 static inline int pmu_text_put(int size, int at, int wrote)
 {
@@ -276,7 +382,8 @@ static inline int pmu_text_averages(const PmuProfile *p, int kind, char *out, in
     return at;
 }
 
-// the first line of a kind's lines: instructions and cycles as
+// the first line of a kind's lines: who stamps the P3D interrupt in this
+// report, then instructions and cycles as
 // average/least/most, the cycles of the frame with the fewest instructions
 // ("own") and what one more instruction costs; then each waker's wakes a
 // window and the instructions one wake brings
@@ -285,8 +392,8 @@ static inline int pmu_text_fit_head(const PmuProfile *p, int kind, const int *wa
     const PmuKind *k = &p->k[kind];
     const PmuFit *cy = &k->cyclesByInstr;
     if (cy->n < 2 || size < 2) return 0;
-    int at = pmu_text_put(size, 0, snprintf(out, (size_t)size, "[perf][pmu] fit %s n=%u instr=%.0f/%u/%u cycles=%.0f/%u/%u own=%.0f +%.2f per instr r=%.2f",
-        pmuKindName[kind], cy->n, pmu_fit_mean_x(cy), cy->xmin, cy->xmax,
+    int at = pmu_text_put(size, 0, snprintf(out, (size_t)size, "[perf][pmu] fit %s p3d by %s n=%u instr=%.0f/%u/%u cycles=%.0f/%u/%u own=%.0f +%.2f per instr r=%.2f",
+        pmuKindName[kind], pmuP3dModeName[pmu_profile_p3d_mode(p)], cy->n, pmu_fit_mean_x(cy), cy->xmin, cy->xmax,
         pmu_fit_mean_y(cy), cy->ymin, cy->ymax, pmu_fit_at(cy, cy->xmin), pmu_fit_slope(cy), pmu_fit_r(cy)));
     for (int w = 0; w < PMU_WAKERS; w++) {
         const PmuFit *wf = &k->instrByWake[w];
@@ -312,6 +419,40 @@ static inline int pmu_text_fit_events(const PmuProfile *p, int kind, int *event,
         at = pmu_text_put(size, at, snprintf(out + at, (size_t)(size - at), " | %s[%02x] n=%u %.0f/%u/%u own=%.0f +%.1f per 1000 instr r=%.2f",
             pmuEvents[*event].name, (unsigned)pmuEvents[*event].number, f->n, pmu_fit_mean_y(f), f->ymin, f->ymax,
             pmu_fit_at(f, k->cyclesByInstr.xmin), pmu_fit_slope(f) * 1000.0, pmu_fit_r(f)));
+        wrote++;
+    }
+    return wrote ? at : 0;
+}
+
+// the next line of a kind's planes in a P3D mode, from *item on (start at
+// 0): the cycles, the instructions and then each event, each as its frames,
+// its average, what a frame with no wake would count ("none") and what one
+// wake of each waker adds; a waker whose count never changed is left out,
+// and an item that cannot be solved shows its average alone. Moves *item
+// past what it wrote; 0 when none is left.
+static inline int pmu_text_wakes(const PmuProfile *p, int kind, int mode, int *item, char *out, int size)
+{
+    const PmuKind *k = &p->k[kind];
+    int at = 0, wrote = 0;
+    if (size < 2) return 0;
+    for (; *item < PMU_EVENTS + 2 && wrote < PMU_WAKE_ITEMS_A_LINE; (*item)++) {
+        const PmuWakeFit *f = *item == 0 ? &k->cyclesByWakes[mode] : *item == 1 ? &k->instrByWakes[mode] : &k->eventByWakes[mode][*item - 2];
+        if (!f->n) continue;
+        if (!wrote) at = pmu_text_put(size, 0, snprintf(out, (size_t)size, "[perf][pmu] wakes %s p3d by %s", pmuKindName[kind], pmuP3dModeName[mode]));
+        if (*item < 2)
+            at = pmu_text_put(size, at, snprintf(out + at, (size_t)(size - at), " | %s n=%u avg=%.0f", *item == 0 ? "cycles" : "instr", f->n, pmu_wake_fit_mean(f)));
+        else
+            at = pmu_text_put(size, at, snprintf(out + at, (size_t)(size - at), " | %s[%02x] n=%u avg=%.0f",
+                pmuEvents[*item - 2].name, (unsigned)pmuEvents[*item - 2].number, f->n, pmu_wake_fit_mean(f)));
+        double none, each[PMU_WAKERS], explained;
+        bool   used[PMU_WAKERS];
+        if (pmu_wake_fit_solve(f, &none, each, used, &explained)) {
+            at = pmu_text_put(size, at, snprintf(out + at, (size_t)(size - at), " none=%.0f", none));
+            for (int w = 0; w < PMU_WAKERS; w++)
+                if (used[w])
+                    at = pmu_text_put(size, at, snprintf(out + at, (size_t)(size - at), " %s %+.0f", pmuWakerName[w], each[w]));
+            at = pmu_text_put(size, at, snprintf(out + at, (size_t)(size - at), " explains=%.2f", explained));
+        }
         wrote++;
     }
     return wrote ? at : 0;

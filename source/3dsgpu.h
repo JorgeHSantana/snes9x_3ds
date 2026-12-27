@@ -445,6 +445,7 @@ static const SGPU_TARGET_ID TARGET_UNSET = TARGET_COUNT;
 
 bool gpu3dsInitialize();
 void gpu3dsFinalize();
+void gpu3dsPmuCensus(bool on, bool p3dByCallback);     // the test switch: 3dsgpu.cpp, gpu3dsP3DThread
 
 bool gpu3dsAllocVertexList(SVertexListInfo *info);
 void gpu3dsDeallocVertexList(SVertexList *list);

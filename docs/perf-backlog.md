@@ -781,6 +781,24 @@ Possível: só armar os ganchos quando o A1 está ligado para o jogo (segunda
 tabela de opcodes sem eles). Dobra o código, o que briga com o E2. Deixar
 para o fim e só se o E0 mostrar que o gasto é por instrução.
 
+### E7. Visitas dentro da janela do core (em medição, 2026-12-27)
+
+**Situação.** Os contadores do processador (chave de teste, nightly
+1d2417d) dão 11,9 mil faltas de instrução por quadro desenhado na represa,
+26% do tempo do core, e o modelo do cache com o rastro do mesmo código dá
+de 4,6 a 5,6 mil. A cena confere (89 mil desvios nos dois) e nenhuma
+política de troca fecha a conta. Dentro do core entram, por quadro, 1,6
+despertar da thread do NDSP e 4,2 interrupções P3D, cada uma uma cadeia de
+kernel, GSP, thread de eventos da libctru e a nossa `gpu3dsP3DThread`,
+todos no núcleo 0 e todos encontrando o cache trocado.
+
+**Estratégia.** Primeiro o número: a nightly seguinte mede o custo de cada
+visita (linhas `[perf][pmu] wakes`) e alterna o carimbo do P3D entre a
+thread e um callback da libctru. Se o custo por visita explicar a
+diferença: carimbo por callback de vez, e depois olhar quantas listas de
+comando terminam no meio do core. Se não explicar: tocar o fluxo de linhas
+do rastro no console (diário de 2026-12-27).
+
 ### Não fazer agora
 
 - **Despacho encadeado por tail call (`musttail`)**: economiza o retorno,
@@ -817,4 +835,5 @@ para o fim e só se o E0 mostrar que o gasto é por instrução.
 
 **Core no Old 3DS (2026-11-13):** E0 (medir) primeiro e sozinho; depois E1,
 E2 parte 1, E2 parte 2, E3, E4, E5, nessa ordem, reavaliando a cada número
-do console. E6 só se o E0 apontar custo por instrução.
+do console. E6 só se o E0 apontar custo por instrução. Desde 2026-12-27 a frente
+aberta é o E7 (o que entra no meio do core), que depende de um log do console.

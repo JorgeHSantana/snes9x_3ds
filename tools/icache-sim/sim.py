@@ -27,6 +27,15 @@ Control Register's RR bit is set), so the list by function uses random. And
 the fetch runs three instructions past a taken branch that was not
 predicted: when those cross into the next line, that line is fetched too.
 On the dam that is 5 to 15% more fetches, not modelled here.
+
+Still open (console log of 1d2417d, docs/journal 2026-12-27): on the dam the
+console counts 11.9 thousand misses a drawn frame and this model 4.6 to 5.6
+thousand, with the same instruction stream (89 thousand branches a frame on
+both). No replacement policy closes it, one victim pointer for both caches
+included; half the cache would (128 sets of 2 ways), which the probes rule
+out for a quiet window. The suspects are the visits inside the core's
+window (interrupts and the threads above the main one), which find the
+cache replaced and are being measured one by one.
 """
 import argparse, bisect, collections, json, os, random, struct
 
