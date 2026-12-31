@@ -503,6 +503,23 @@ void gpu3dsSetFragmentOperations(SGPURenderState *state, u64 diff) {
 static shaderProgram_s s_tilesVsOnlyProgram;
 static bool s_vsOnlyWanted = false, s_vsOnlyBound = false, s_probeScissorOn = false;
 
+// The cut rectangle (cover_scissor.h): while set, every draw drops its
+// fragments inside it - the inverted scissor test, in the bound target's
+// own framebuffer coordinates. Whoever sets it clears it.
+static bool s_cutOn = false;
+static int s_cut[4];
+
+void gpu3dsSetCutRect(int left, int top, int right, int bottom)
+{
+    s_cutOn = left >= 0 && top >= 0 && right > left && bottom > top;
+    s_cut[0] = left; s_cut[1] = top; s_cut[2] = right; s_cut[3] = bottom;
+}
+
+void gpu3dsClearCutRect()
+{
+    s_cutOn = false;
+}
+
 void gpu3dsSetShaderAndUniforms(SGPURenderState *state, u64 diff, bool targetUpdated, bool textureUpdated) {
     bool shaderUpdated = diff & PACKED_MASK_SHADER;
 
@@ -631,8 +648,13 @@ void gpu3dsDraw(SVertexList *list, const void* indices, int count, int from) {
 
     const bool cut = g_gpuProbeMask.noFill && probeTiles;
     if (cut) C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 1, 1);   // every draw: a target change resets the scissor
+    else if (s_cutOn) {
+        C3D_SetScissor(GPU_SCISSOR_INVERT, (u32)s_cut[0], (u32)s_cut[1], (u32)s_cut[2], (u32)s_cut[3]);
+        GPU3DSExt.cutDraws++;
+        GPU3DSExt.cutPx += (u32)((s_cut[2] - s_cut[0]) * (s_cut[3] - s_cut[1]));
+    }
     else if (s_probeScissorOn) C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
-    s_probeScissorOn = cut;
+    s_probeScissorOn = cut || s_cutOn;
 
     if (vsOnly) {
         // two vertices a tile, read as triangles: the same vertex shader

@@ -265,6 +265,8 @@ typedef struct
     u64             atlasFlushBytes;
     u64             splitGxTicks;    // inside C3D_FrameSplit itself, the splits' flushes left out (splitgx=)
     u32             flushSvcFails;   // direct kernel flushes that failed and went through the GSP service (svcfail=)
+    u32             cutDraws;        // draws that ran under a cut rectangle (cover_scissor.h), the whole window (cut draws=)
+    u64             cutPx;           // ...and the pixels of those rectangles, summed (cut kpx=)
     EyeProfile      eyeProf;         // where an eye's pass spends its time, sampled (perf line [perf][eye])
     bool            probeDumpDraws;  // GPU Cost Probe: log every gpu3dsDraw of this frame (cleared at FrameEnd)
     bool            stereoOnLastFrame; // the 3D slider was up on the last drawn frame

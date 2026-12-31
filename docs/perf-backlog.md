@@ -837,6 +837,67 @@ O log do probe traz a lista de draws do quadro (68 em Full, 21 por olho).
 **Não serve.** Encurtar o quadro pulado (não esperar a GPU nele): o
 `paceFrame` não acumula crédito, o número de pulos não muda.
 
+### F1. Recorte do que fica escondido (feito, 2026-12-31; falta o número do console)
+
+**Leitura da lista de draws.** Por olho: retângulos de profundidade; tela
+sub (limpeza, sprites, BG1, caixa do BG2 mais ghosts, sombras); tela
+principal (fundo, sprites, BG1, caixa do BG2, BG3 com 1914 vértices,
+sombras, glow com 4 amostras e composição, color math); depois a tela:
+papel de parede 400x240, quadro do jogo, avisos. Preços: vertex shader
+cerca de 0,3 us por vértice, geometry shader e setup 0,19 us por quad,
+pixel texturizado cerca de 10 ns (tile ou caixa de imagem pronta), pixel
+sem textura cerca de 3 ns. O quadro é preenchimento: uns 9 dos 13,6 ms.
+
+**O que estava sobrando.** Na represa o BG3 (a água) fica na prioridade
+alta, todo opaco, com janela até a linha d'água. Na tela principal os
+sprites, o BG1 e a caixa inteira do BG2 eram pintados e a água pintava por
+cima. O PICA não tem teste de profundidade antecipado: pixel escondido
+paga inteiro.
+
+**Feito** (`source/cover_scissor.h`, 9 casos de teste):
+
+- *Recorte de cobertura.* Por tela e por olho, procura um BG que pinta um
+  retângulo de ponta a ponta: uma seção só naquela tela, tiles comuns,
+  todos opacos, o plano mais baixo dos tiles (lido dos vértices, não do par
+  nominal do BG) acima de alguma camada, janela ausente ou passando linhas
+  inteiras. As camadas cujo plano mais alto fica abaixo dele desenham com o
+  retângulo recortado (scissor invertido). Camada com seção que não é de
+  tiles comuns (Mode 7) nunca conta como escondida. Fora do render 2x, da
+  largura hi-res e da pré-visualização do editor.
+- *Papel de parede.* O retângulo do quadro do jogo é recortado do papel de
+  parede. Só na tela de cima em largura normal: o modo Wide (framebuffer
+  de 800) e a tela de baixo não dão para conferir no Azahar e ficaram de
+  fora.
+
+**Como ler no próximo log.** `[perf][flush] ... cut draws= kpx=`: com a
+cobertura valendo, bem mais draws que os 2 do papel de parede. Depois
+`gpuwait=`, `gpu=` e a carga contra a afdf6c9 parado na represa (gpu
+13,6 ms, gpuwait 2,9 ms, carga 90 a 91%). O probe ganhou os passos 13 (sem
+o recorte de cobertura) e 14 (papel de parede inteiro): cada um menos a
+base é o preço do corte. Estimativa antes de medir, com a água em 83% das
+linhas: 1 ms ou mais da cobertura e de 0,3 a 1,1 ms do papel de parede.
+É a primeira vez que o scissor invertido roda no console (o normal já
+rodou, no passo sem preenchimento do probe).
+
+**Deixado de lado, em ordem de interesse:**
+
+- Não refazer a limpeza da caixa de imagem pronta quando a camada é toda
+  opaca (cerca de 0,25 ms).
+- Estender o cull por tile com a faixa de linhas da cobertura (tira o
+  custo de vértice dos tiles escondidos das camadas sem imagem pronta).
+- Recortar também os draws de sombra (os quatro lotes de sprite por tela)
+  e a construção da imagem pronta dentro do retângulo.
+- Pular a limpeza do fundo sob uma cobertura de tela inteira.
+- Estêncil de janela refeito no olho direito; `gpu3dsClearScreen` por
+  quadro debaixo do papel de parede.
+- Levar a decisão e o flush dos VBOs para antes do `FrameBegin` (0,3 a
+  0,9 ms; a escrita de índices não pode ir, o IBO não tem dois buffers).
+- Papel de parede recortado no modo Wide e na tela de baixo: a conta é a
+  mesma com a escala do framebuffer, falta um jeito de conferir.
+- Não esperar no `FrameBegin`: exigiria citro3d alterado. Risco alto.
+- Submeter o olho esquerdo antes de montar o direito: com glow ligado a
+  lista já é partida por olho, não há o que ganhar.
+
 ### Não fazer agora
 
 - **Despacho encadeado por tail call (`musttail`)**: economiza o retorno,

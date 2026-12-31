@@ -148,7 +148,11 @@ def kill_azahar():
 # files it rewrites on exit are restored by the harness anyway.
 DUMP = {"on": False, "video": None, "proc": None}
 FBDUMP = {"sd": None, "frame": 600}   # --fbdump: the emulator's own top-screen PNG (PROBE_FBDUMP build)
-AZAHAR_BIN = "/Applications/Azahar.app/Contents/MacOS/azahar"
+# AZAHAR_APP picks another install (a name or the path of a .app): Azahar
+# 2127.1.1 draws this app's tiles as garbage, 2126.0 draws them right, so
+# picture checks run with AZAHAR_APP=/Applications/Azahar-2126.0.bak.app
+AZAHAR_APP = os.environ.get("AZAHAR_APP", "Azahar")
+AZAHAR_BIN = (AZAHAR_APP if AZAHAR_APP.endswith(".app") else "/Applications/Azahar.app") + "/Contents/MacOS/azahar"
 
 
 def dump_finish(out_png):
@@ -185,7 +189,7 @@ def launch(dsx, wait_s, wait_log=None, sd=None, settle_s=6.0):
         DUMP["proc"] = subprocess.Popen([AZAHAR_BIN, "-w", "-d", DUMP["video"], dsx],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
-        sh(["open", "-a", "Azahar", dsx])
+        sh(["open", "-a", AZAHAR_APP, dsx])
     if wait_log and sd is not None:
         # gate on the session log instead of a fixed delay: e.g. "2105=07"
         # (the scene matcher's PPU mode-7 signature) marks a Mode 7 screen

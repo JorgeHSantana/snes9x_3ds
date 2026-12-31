@@ -12,7 +12,7 @@
 
 #define GPU_PROBE_STEP_FRAMES   300   // 5 s at 60 Hz
 #define GPU_PROBE_SETTLE_FRAMES  60   // the Auto crossfades and the pacer settle: not counted
-#define GPU_PROBE_STEPS          13
+#define GPU_PROBE_STEPS          15
 
 struct GpuProbeMask {
     bool noGrade;       // the output colour grade (stages 1-5 of the blit)
@@ -31,6 +31,8 @@ struct GpuProbeMask {
     bool vsOnly;        // the same draws without the geometry shader (and scissored): the vertex shader alone
     // the full configuration less one render shortcut: reads against step 0
     bool noLayerScratch;  // the layer scratch images off (layer_scratch.h): every pass of a BG draws its tiles
+    bool noCoverCut;      // the cover scissor off (cover_scissor.h): the layers under an opaque BG fill their pixels again
+    bool noWallCut;       // the wallpaper drawn under the game window again
 };
 
 struct GpuProbeState {
@@ -62,13 +64,15 @@ static inline const char *gpu_probe_name(int step)
     case 10: return "plain stereo, tiles without fill";
     case 11: return "plain stereo, tiles vertex shader only";
     case 12: return "no layer scratch image";
+    case 13: return "no cover scissor";
+    case 14: return "wallpaper under the game";
     default: return "?";
     }
 }
 
 static inline GpuProbeMask gpu_probe_mask(int step)
 {
-    GpuProbeMask m = { false, false, false, false, false, false, false, false, false, false, false, false };
+    GpuProbeMask m = { false, false, false, false, false, false, false, false, false, false, false, false, false, false };
     switch (step) {
     case 1: m.noGrade = true; break;
     case 2: m.noGlow = true; break;
@@ -87,6 +91,8 @@ static inline GpuProbeMask gpu_probe_mask(int step)
         m.vsOnly = step == 11;
         break;
     case 12: m.noLayerScratch = true; break;
+    case 13: m.noCoverCut = true; break;
+    case 14: m.noWallCut = true; break;
     default: break;
     }
     return m;

@@ -40,6 +40,7 @@
 #include "glow_auto.h"
 #include "gpu_pressure.h"
 #include "gpu_probe.h"
+#include "cover_scissor.h"
 #include "glow_relative.h"
 #include "screen_grade.h"
 #include "sram_save.h"
@@ -772,7 +773,25 @@ static void impl3dsSceneRenderEye(bool firstFrame, bool paused, SVertexList *lis
 	// plane): no per-eye offset, so the wallpaper stays neutral while the
 	// game layers pop in/out around it (issue #7).
 	if (drawBackground) {
+		// the game window drawn next is opaque: the wallpaper's pixels
+		// under it are never seen, so they are not filled (cover_scissor.h)
+#ifdef COVER_SCISSOR_OFF
+		const bool wallCut = false;
+#else
+		// top screen at its plain width only: the rectangle below is in
+		// framebuffer pixels, and neither the 800-pixel Wide framebuffer
+		// nor the bottom screen's can be checked in the emulator harness
+		const bool wallCut = !g_gpuProbeMask.noWallCut &&
+			settings3DS.GameScreen == GFX_TOP && GPU3DS.topMode != TOP_MODE_WIDE;
+#endif
+		if (wallCut) {
+			CoverRect fb;
+			cover_screen_to_fb(gameScreenViewport.sx0, gameScreenViewport.sy0, gameScreenViewport.sx1, gameScreenViewport.sy1,
+				settings3DS.GameScreenWidth, SCREEN_HEIGHT, &fb);
+			gpu3dsSetCutRect(fb.x0, fb.y0, fb.x1, fb.y1);
+		}
 		img3dsDrawBackground(UI_BG_GAME, paused, 0.0f);
+		gpu3dsClearCutRect();
 	}
 
 	gpu3dsAddSimpleQuadVertexes(

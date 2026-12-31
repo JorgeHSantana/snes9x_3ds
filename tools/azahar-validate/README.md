@@ -83,6 +83,12 @@ directions** - a probe build shipped by accident is a real risk.
   a key by hand derails every key after it (a hotkey once vanished and
   was saved back as 0). The harness only edits keys that already exist;
   boot the build once so it writes the current version first.
+* **Azahar 2127.1.1 draws this app's picture wrong** (seen 2026-12-31: the
+  BG tiles come out as stretched, sheared quads and the game area mostly
+  black, on an untouched build too; counts and `[perf]` numbers are not
+  affected). Azahar 2126.0 draws it right. Until that is understood, any
+  check that looks at the picture runs on the older install:
+  `AZAHAR_APP=/Applications/Azahar-2126.0.bak.app python3 tools/azahar-validate/validate.py run <scene> --fbdump ...`
 * **Key presses are unreliable** in Azahar 2126 (roughly one in three is
   lost; 0.2 s is missed, 0.5 s auto-repeats). The harness avoids keys
   entirely; if a scene needs them, capture after every press and verify.

@@ -14,6 +14,7 @@ bool S9xLayerUsedLastFrame(int layer, int prio);   // gfxhw.cpp: the rows the la
 #include "3dslog.h"
 #include "gpu_probe.h"
 #include "occlusion_cull.h"
+#include "cover_scissor.h"
 #include "layer_scratch.h"
 #include "scratch_ring.h"
 
@@ -372,6 +373,79 @@ static const OcclWindowMap *occlWindowMapFor(unsigned st)
     gens[at] = GPU3DSExt.winSecGen;
     used[at] = true;
     return &maps[at];
+}
+
+// ---- cover scissor (cover_scissor.h) ----------------------------------
+// The lowest plane of a section's tiles, scanned once a frame: both
+// targets and both eyes ask about the same vertices.
+static unsigned s_coverFrame = 0;   // moves once a frame, in the left eye's pass
+static int coverSectionPlane(const SLayerSection *s)
+{
+    static struct { unsigned frame; int from, count, plane; } cache[4];
+    static int next = 0;
+    for (int k = 0; k < 4; k++)
+        if (cache[k].frame == s_coverFrame && cache[k].from == (int)s->from && cache[k].count == (int)s->count)
+            return cache[k].plane;
+    const STileVertex *v = (const STileVertex *)GPU3DS.vertices[VBO_SCENE_TILE].data;
+    const int plane = cover_min_plane(&v[s->from].Position.x, sizeof(STileVertex), s->count);
+    cache[next].frame = s_coverFrame; cache[next].from = (int)s->from; cache[next].count = (int)s->count; cache[next].plane = plane;
+    next = (next + 1) & 3;
+    return plane;
+}
+
+// The highest plane a layer draws on this target: the sprites' top plane,
+// a BG's higher priority. Only plain tile sections carry their planes
+// (gfxhw fills them); a BG with any other kind (Mode 7 lines) answers
+// COVER_SCISSOR_PLANE_UNKNOWN, above every cover, so it is never cut.
+static int coverLayerPlaneMax(SLayerList *list, int id, int target)
+{
+    if (id == LAYER_OBJ) return COVER_SCISSOR_OBJ_PLANE_MAX;
+    const SLayer *ly = &list->layers[id];
+    const int f = ly->sectionsOffset + (target == TARGET_SNES_SUB ? 0 : ly->sectionsByTarget[TARGET_SNES_SUB]);
+    int pm = -1;
+    for (int k = f; k < f + ly->sectionsByTarget[target]; k++) {
+        if (list->sections[k].vboId != VBO_SCENE_TILE) return COVER_SCISSOR_PLANE_UNKNOWN;
+        if (list->sections[k].planeMax > pm) pm = list->sections[k].planeMax;
+    }
+    return pm;
+}
+
+// The BG on this target that paints a rectangle opaque from above other
+// layers, that rectangle this eye and the cover's lowest plane; -1 with
+// none. A cover is one section of plain tiles, every one opaque, with no
+// window or with a window whose rows pass from edge to edge.
+static int coverFind(SLayerList *list, int target, CoverRect *rect, int *plane)
+{
+    const bool onSub = target == TARGET_SNES_SUB;
+    *plane = -1;
+    // nothing is hidden unless the cover sits above some layer's every plane
+    int lowestMax = 99;
+    for (int id = LAYER_BG0; id <= LAYER_OBJ; id++) {
+        SLayer *ly = &list->layers[id];
+        if (!settings3DS.LayerEnabled[id] || ly->sectionsByTarget[target] == 0) continue;
+        const int pm = coverLayerPlaneMax(list, id, target);
+        if (pm < lowestMax) lowestMax = pm;
+    }
+    int best = -1;
+    for (int c = LAYER_BG0; c <= LAYER_BG3; c++) {
+        SLayer *cl = &list->layers[c];
+        if (!settings3DS.LayerEnabled[c] || cl->sectionsByTarget[target] != 1) continue;
+        SLayerSection *cs = &list->sections[cl->sectionsOffset + (onSub ? 0 : cl->sectionsByTarget[TARGET_SNES_SUB])];
+        if (cs->vboId != VBO_SCENE_TILE || !cs->fullOpaque || cs->planeMax <= lowestMax) continue;
+        const unsigned st = (unsigned)cs->state.stencilTest;
+        const bool unwindowed = st == STENCIL_TEST_DISABLED;
+        if (!unwindowed && !(GPU3DSExt.winSecCount > 0 && occl_stencil_cullable(st))) continue;
+        const int p = coverSectionPlane(cs);
+        if (p <= lowestMax || p <= *plane) continue;
+        CoverRect r;
+        if (!cover_rows(unwindowed ? NULL : occlWindowMapFor(st), cs->segY0, cs->segY1, &r.y0, &r.y1)) continue;
+        float sc0 = GPU3DS.stereoEyeIOD * GPU3DS.stereoLayerDepth[c] * STEREO_PARALLAX_SCALE;
+        float sc1 = GPU3DS.stereoEyeIOD * GPU3DS.stereoLayerDepthP1[c] * STEREO_PARALLAX_SCALE;
+        if (settings3DS.StereoShiftMode == 0) { sc0 = roundf(sc0); sc1 = roundf(sc1); }
+        if (!cover_columns(sc0, sc1, GPU3DSExt.renderWidth, &r.x0, &r.x1) || !cover_rect_worth(&r)) continue;
+        best = c; *plane = p; *rect = r;
+    }
+    return best;
 }
 
 // obj, bg0-bg3
@@ -1198,6 +1272,7 @@ void gpu3dsDrawLayers(SLayerList *list) {
     // frame, in the left eye's pass; the right eye samples the same images
     if (!GPU3DS.stereoRightPass) {
         s_glowScratch.frame++;
+        s_coverFrame++;
         const u64 t0 = svcGetSystemTick();
         const unsigned char profPrev = eye_profile_enter(&GPU3DSExt.eyeProf, EYE_PHASE_SCRATCH);
         layerScratchDecideAndBuild(list);
@@ -1249,6 +1324,22 @@ void gpu3dsDrawLayers(SLayerList *list) {
         GPU3DS.currentRenderState.target = (SGPU_TARGET_ID)i;
 
         bool sub = i == TARGET_SNES_SUB;
+
+        // Cover scissor (cover_scissor.h): the BG that paints a rectangle of
+        // this target opaque from above, if any. The layers wholly below it
+        // draw with their fragments inside that rectangle dropped. Not in
+        // the editor's preview (a spotlight hides tiles by alpha) nor at
+        // double width (the vertices are not in SNES pixels there).
+        CoverRect coverRect = { 0, 0, 0, 0 };
+        int coverPlane = -1, coverLayer = -1;
+#ifdef COVER_SCISSOR_OFF    // the A/B side that fills everything
+        const bool coverWanted = false;
+#else
+        const bool coverWanted = !g_gpuProbeMask.noCoverCut;
+#endif
+        if (coverWanted && s_previewHighlightLayer < 0 &&
+            !GPU3DSExt.render2x.enabled && GPU3DSExt.renderWidth == 256)
+            coverLayer = coverFind(list, i, &coverRect, &coverPlane);
 
         // Drop shadows (issue #77), one phase per target after the BGs and
         // before colour math (whose full-screen rects write z = 0 and wipe
@@ -1700,6 +1791,15 @@ void gpu3dsDrawLayers(SLayerList *list) {
         for (int j = 0; j < list->layersTotalByTarget[i]; j++) {
             LAYER_ID id = list->layersByTarget[i][j];
             SLayer *layer = &list->layers[id];
+            // the cut rectangle for this layer's draws alone: sprites and BGs
+            // whose every plane lies below the cover's lowest. Set first, so
+            // each way out of this iteration leaves the next one its own
+            gpu3dsClearCutRect();
+            if (coverLayer >= 0 && (int)id != coverLayer && (int)id <= LAYER_OBJ) {
+                // the SNES targets' framebuffer is the vertex space: x, row
+                if (cover_hides(coverPlane, coverLayerPlaneMax(list, (int)id, i)))
+                    gpu3dsSetCutRect(coverRect.x0, coverRect.y0, coverRect.x1, coverRect.y1);
+            }
             // after every BG, before the colour math / brightness rects
             // zero the depth buffer (the backdrop draws first, before the sprites)
             if (id == LAYER_COLOR_MATH || id == LAYER_BRIGHTNESS) drawShadowPhase();
@@ -2017,6 +2117,7 @@ void gpu3dsDrawLayers(SLayerList *list) {
             if (id == LAYER_OBJ && s_previewHighlightPal >= 0) gpu3dsSetGlowPalette(255, false);
             }   // spotlight passes
         }
+        gpu3dsClearCutRect();   // the last layer's cut rectangle ends with it
         drawShadowPhase();   // a frame without colour math or brightness sections
     }
 

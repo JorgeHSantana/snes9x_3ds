@@ -746,6 +746,8 @@ static inline void gpu3dsSetAttributeBuffers(SVertexList *list)
 }
 
 void gpu3dsDraw(SVertexList *list, const void* indices, int count, int from = -1);
+void gpu3dsSetCutRect(int left, int top, int right, int bottom);   // cover_scissor.h: draws drop their fragments inside it until cleared
+void gpu3dsClearCutRect();
 void gpu3dsFrameSplit();   // flushes what the draws so far read, then C3D_FrameSplit; stamps the frame's first submission (gpu=)
 bool gpu3dsFrameBegin(u8 flags = 0, bool ingame = false, bool isSecondScreen = false);
 void gpu3dsFrameEnd(u8 flags = 0);

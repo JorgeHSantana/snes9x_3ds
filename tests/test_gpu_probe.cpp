@@ -1,7 +1,7 @@
 #include "doctest.h"
 #include "gpu_probe.h"
 
-GpuProbeMask g_gpuProbeMask = { false, false, false, false, false, false, false, false, false, false, false, false };
+GpuProbeMask g_gpuProbeMask = { false, false, false, false, false, false, false, false, false, false, false, false, false, false };
 
 TEST_CASE("gpu_probe: the masks remove one piece per step, then stack") {
     const GpuProbeMask base = gpu_probe_mask(0);
@@ -52,6 +52,24 @@ TEST_CASE("gpu_probe: the layer scratch step is the baseline less the scratch im
     CHECK(m.noBlur == base.noBlur); CHECK(m.noFog == base.noFog); CHECK(m.sharedRight == base.sharedRight);
     CHECK(m.flat2D == base.flat2D); CHECK(m.noCull == base.noCull);
     CHECK_FALSE(m.noFill); CHECK_FALSE(m.vsOnly);
+}
+
+TEST_CASE("gpu_probe: the two fill cuts are each the baseline less one shortcut") {
+    for (int step = 0; step < 13; step++) {
+        CHECK_FALSE(gpu_probe_mask(step).noCoverCut);
+        CHECK_FALSE(gpu_probe_mask(step).noWallCut);
+    }
+    const GpuProbeMask base = gpu_probe_mask(0), cover = gpu_probe_mask(13), wall = gpu_probe_mask(14);
+    CHECK(cover.noCoverCut); CHECK_FALSE(cover.noWallCut);
+    CHECK(wall.noWallCut); CHECK_FALSE(wall.noCoverCut);
+    const GpuProbeMask *both[2] = { &cover, &wall };
+    for (int k = 0; k < 2; k++) {
+        const GpuProbeMask &m = *both[k];
+        CHECK(m.noGrade == base.noGrade); CHECK(m.noGlow == base.noGlow); CHECK(m.noShadows == base.noShadows);
+        CHECK(m.noBlur == base.noBlur); CHECK(m.noFog == base.noFog); CHECK(m.sharedRight == base.sharedRight);
+        CHECK(m.flat2D == base.flat2D); CHECK(m.noCull == base.noCull);
+        CHECK_FALSE(m.noFill); CHECK_FALSE(m.vsOnly); CHECK_FALSE(m.noLayerScratch);
+    }
 }
 
 TEST_CASE("gpu_probe: every step has a name") {
