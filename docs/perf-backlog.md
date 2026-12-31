@@ -826,6 +826,14 @@ direito refaz, transferências de tela que não mudam, e o intervalo entre o
 buffer de comandos). (3) O que não couber vira campo de custo por modelo,
 que é o #88 (3D: perfil de cena por modelo de console).
 
+**Preços (8d7d16a, modo Old, jogando, Auto em Full; diário de
+2026-12-31).** Base 14,0 ms; estéreo puro 11,7 (aí a espera some e os
+quadros acima do orçamento caem de 80-96 para 9 em 240); olho direito
+compartilhado 6,3; 3D desligado 5,4. Efeitos em Full: glow 1,0, blur 0,9,
+sombras 0,2, grade e fade no ruído. Preenchimento dos tiles no estéreo puro
+cerca de 4 ms, geometry shader 1,2. Meta: tirar 2 ms de GPU do quadro 3D.
+O log do probe traz a lista de draws do quadro (68 em Full, 21 por olho).
+
 **Não serve.** Encurtar o quadro pulado (não esperar a GPU nele): o
 `paceFrame` não acumula crédito, o número de pulos não muda.
 

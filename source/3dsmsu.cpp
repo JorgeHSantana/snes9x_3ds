@@ -1,5 +1,6 @@
 #include "3dsmsu.h"
 #include "3dsmsuring.h"
+#include "msu_flow.h"
 #include <atomic>
 #include <cstring>
 
@@ -11,6 +12,14 @@
 #pragma GCC diagnostic pop
 
 namespace {
+// host tests have no svcGetSystemTick; a zero clock just mutes timing logs
+#ifdef _3DS
+inline uint64_t ra_ticks(void) { return svcGetSystemTick(); }
+#else
+inline uint64_t ra_ticks(void) { return 0; }
+#endif
+constexpr uint32_t RA_TICKS_PER_MS = 268123u;
+
 struct BridgeState {
     bool             initialized;
     Msu1AudioBackend backend;
@@ -27,8 +36,22 @@ struct BridgeState {
     std::atomic<bool> drain_active;
     bool             queued_since_clear;   // mixing-thread-only (set in fill, cleared under drain)
     uint32_t         underruns;
+    MsuFlow          flow;                 // mixing-thread-only (msu_flow.h)
 };
 BridgeState g_bridge = {};
+
+// mixing thread, SNES lock held: one line when what the channel is fed
+// changes and stays changed
+void flow_note(int state)
+{
+    int was = MSU_FLOW_NONE;
+    unsigned long long heldMs = 0;
+    if (!msu_flow_note(&g_bridge.flow, state, ra_ticks() / RA_TICKS_PER_MS, &was, &heldMs)) { return; }
+    msu1_diag("audio flow: %s for %u ms, now %s (track %u pos %u status=%02X volume=%u)",
+              msu_flow_name(was), (unsigned)heldMs, msu_flow_name(state),
+              (unsigned)MSU1.current_track, (unsigned)MSU1.audio_play_pos,
+              (unsigned)MSU1.status, (unsigned)MSU1.volume);
+}
 
 // atomics make BridgeState non-copyable: reset member-wise instead of {}-assign
 void reset_bridge(void)
@@ -45,6 +68,7 @@ void reset_bridge(void)
     g_bridge.drain_active       = false;
     g_bridge.queued_since_clear = false;
     g_bridge.underruns          = 0;
+    g_bridge.flow               = MsuFlow{};
 }
 
 void bridge_volume_cb(void) { msu3dsOnEvent(Msu1Event::VolumeChanged); }
@@ -292,7 +316,7 @@ void msu3dsFillAudio(void)
     // queued buffers IS the drained state. All emu-thread clear_queue events
     // (RomUnload / SavestateLoaded) execute inside drain windows, so never
     // concurrently with a backend queue_buffer call.
-    if (g_bridge.drain_active) { return; }
+    if (g_bridge.drain_active) { if (MSU1.enabled) { flow_note(MSU_FLOW_DRAIN); } return; }
     if (!MSU1.enabled) { return; }        // zero-cost path when no MSU-1 game is loaded
     const bool playing = (MSU1.status & MSU1_FLAG_AUDIO_PLAYING) != 0;
     // Menu/APT pause must FREEZE the track position (spec section 6 row 1):
@@ -305,6 +329,7 @@ void msu3dsFillAudio(void)
         msu1_diag("audio underrun #%u (track %u)",
                   (unsigned)g_bridge.underruns, (unsigned)MSU1.current_track);
     }
+    bool queued = false, pcm = false;
     while (g_bridge.backend.free_buffer_count() > 0) {
         uint32_t cap_samples = g_bridge.backend.buffer_capacity_samples();
         uint32_t cap_bytes   = cap_samples * MSU1_BYTES_PER_SAMPLE;
@@ -316,8 +341,13 @@ void msu3dsFillAudio(void)
             memset((uint8_t*)g_bridge.staging + got, 0, cap_bytes - got);
         }
         if (!g_bridge.backend.queue_buffer(g_bridge.staging, cap_samples)) { break; }
-        if (got > 0) { g_bridge.queued_since_clear = true; }
+        queued = true;
+        if (got > 0) { g_bridge.queued_since_clear = true; pcm = true; }
     }
+    // a fill that found no free buffer says nothing new
+    if (!playing)     { flow_note(MSU_FLOW_STOPPED); }
+    else if (frozen)  { flow_note(MSU_FLOW_FROZEN); }
+    else if (queued)  { flow_note(pcm ? MSU_FLOW_FLOWING : MSU_FLOW_EMPTY); }
 }
 
 void msu3dsOnEvent(Msu1Event event)
@@ -372,13 +402,6 @@ namespace {
 
 constexpr uint32_t AUDIO_READAHEAD_SCRATCH = 32 * 1024;
 
-// host tests have no svcGetSystemTick; a zero clock just mutes timing logs
-#ifdef _3DS
-static inline uint64_t ra_ticks(void) { return svcGetSystemTick(); }
-#else
-static inline uint64_t ra_ticks(void) { return 0; }
-#endif
-
 struct AudioReadahead {
     MsuAudioRing ring;
     void (*lock)(void);
@@ -399,6 +422,9 @@ struct AudioReadahead {
     FILE*    pcm;
     drflac*  flac;
     uint32_t decoder_pos;    // logical pos the decoder reads next (UINT32_MAX = unknown)
+    bool     first_data_due; // an adopt whose first bytes have not reached the ring yet (diag)
+    uint64_t tick_start;     // the last tick's start and end (msu_flow.h, msu_tick_late)
+    uint64_t tick_end;
     char     open_path[MSU1_MAX_BASE_PATH + 16];
     uint8_t  scratch[AUDIO_READAHEAD_SCRATCH];
 };
@@ -531,7 +557,28 @@ uint32_t msu3dsAudioReadaheadRead(uint32_t pos, uint8_t* dst, uint32_t count, bo
 static std::atomic<bool> g_audio_ra_active{false};
 bool msu3dsAudioReadaheadActive(void) { return g_audio_ra_active.load(); }
 
+static void ra_tick(void);
+
+// The tick, between two stamps: a line when this one started late or the
+// one before it ran long. Either leaves the ring dry and the music silent,
+// and neither had a line of its own.
 void msu3dsAudioReadaheadTick(void)
+{
+    const uint64_t t0 = ra_ticks();
+    if (g_audio_ra.tick_end != 0 && g_audio_ra_active.load()) {
+        const unsigned long long asleepMs = (t0 - g_audio_ra.tick_end) / RA_TICKS_PER_MS;
+        const unsigned long long insideMs = (g_audio_ra.tick_end - g_audio_ra.tick_start) / RA_TICKS_PER_MS;
+        if (msu_tick_late(asleepMs, insideMs)) {
+            msu1_diag("readahead tick late: %u ms since the last one ended (asks for 8), which took %u ms",
+                      (unsigned)asleepMs, (unsigned)insideMs);
+        }
+    }
+    g_audio_ra.tick_start = t0;
+    ra_tick();
+    g_audio_ra.tick_end = ra_ticks();
+}
+
+static void ra_tick(void)
 {
     if (!g_audio_ra.ring.valid()) { return; }
     g_audio_ra_active = MSU1.enabled;
@@ -575,9 +622,11 @@ void msu3dsAudioReadaheadTick(void)
         msu1_diag("readahead adopt: pos %u%s (wait %ums, open %ums)", (unsigned)g_audio_ra.pos,
                   g_audio_ra.flac != nullptr ? " (flac)" : "",
                   (unsigned)((adoptT0 - g_audio_ra.notify_tick) / 268123u), (unsigned)openMs);
+        g_audio_ra.first_data_due = true;
     }
     if (!want) { return; }
 
+    uint32_t first_data_at = UINT32_MAX, first_data_ms = 0;
     // Fill until the ring is full or the consumer resets under us. Each
     // chunk is seam-bounded by the ring, so the decoder jump to the loop
     // point happens exactly once per lap - here, off the mixer thread.
@@ -624,6 +673,11 @@ void msu3dsAudioReadaheadTick(void)
         if (g_audio_ra.ring.gen == gen) {
             g_audio_ra.ring.append(g_audio_ra.scratch, got);
             g_audio_ra.ring.producer_ok = true;
+            if (g_audio_ra.first_data_due) {
+                g_audio_ra.first_data_due = false;
+                first_data_at = ppos;
+                first_data_ms = (uint32_t)((ra_ticks() - g_audio_ra.notify_tick) / RA_TICKS_PER_MS);
+            }
             // the append may have wrapped prod_pos at the seam; the next
             // loop iteration sees decoder_pos != prod_pos and seeks
         } else {
@@ -631,5 +685,10 @@ void msu3dsAudioReadaheadTick(void)
             g_audio_ra.decoder_pos = UINT32_MAX;
         }
         ra_unlock();
+        if (first_data_at != UINT32_MAX) {     // outside the leaf lock
+            msu1_diag("readahead first data: %u bytes at %u, %u ms after the notify",
+                      (unsigned)got, (unsigned)first_data_at, (unsigned)first_data_ms);
+            first_data_at = UINT32_MAX;
+        }
     }
 }
