@@ -665,7 +665,7 @@ void gpu3dsDraw(SVertexList *list, const void* indices, int count, int from) {
         GPU3DSExt.cutDraws++;
         GPU3DSExt.cutPx += (u32)((s_cut[2] - s_cut[0]) * (s_cut[3] - s_cut[1]));
         // GPU Cost Probe step 15: the inverted test for every cut draw, as until 2026-12-31
-        keep = !g_gpuProbeMask.cutInvert && cover_use_keep((int)n, s_keepN);
+        keep = !g_gpuProbeMask.cutInvert && cover_use_keep(s_keepN);
         if (!keep) C3D_SetScissor(GPU_SCISSOR_INVERT, (u32)s_cut[0], (u32)s_cut[1], (u32)s_cut[2], (u32)s_cut[3]);
         else {
             passes = s_keepN;

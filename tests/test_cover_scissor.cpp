@@ -158,15 +158,11 @@ TEST_CASE("cover_scissor: a cut over the whole target leaves nothing, one that m
     CHECK(cover_complement(&all, 0, 224, keep) == 0);
 }
 
-TEST_CASE("cover_scissor: a tile list is repeated for one kept rectangle only, a box for any") {
-    CHECK(cover_use_keep(1914, 0));     // nothing kept: the draw is not made
-    CHECK(cover_use_keep(1914, 1));
-    CHECK_FALSE(cover_use_keep(288, 2));
-    CHECK_FALSE(cover_use_keep(122, 4));
-    CHECK(cover_use_keep(2, 4));        // a scratch box
-    CHECK(cover_use_keep(6, 4));        // the wallpaper
-    CHECK(cover_use_keep(48, 2));
-    CHECK_FALSE(cover_use_keep(50, 2));
+TEST_CASE("cover_scissor: the plain test only when at most one rectangle is kept") {
+    CHECK(cover_use_keep(0));           // nothing kept: the draw is not made
+    CHECK(cover_use_keep(1));
+    CHECK_FALSE(cover_use_keep(2));     // the wallpaper beside the game: two passes cost 1 ms on the console
+    CHECK_FALSE(cover_use_keep(4));
 }
 
 TEST_CASE("cover_scissor: only layers wholly below the cover are hidden") {

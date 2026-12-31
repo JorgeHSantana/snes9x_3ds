@@ -942,6 +942,44 @@ retângulo, um passe, os mesmos vértices de antes.
   imagem pronta paga.
 - `[perf][flush] ... skip=`: draws recortados que nem foram feitos.
 
+**Log da caf0fb4 no console (2026-12-31, noite).** Mesmo ponto, 17
+passos. O que saiu, em ms de `gpu=`:
+
+| configuração | caf0fb4 | 7239cd3 | 25b7809 |
+|---|---|---|---|
+| camadas e papel de parede pelo invertido | 13,34 (passo 15) | 13,54 (base) | 13,55 (base) |
+| camadas sem recorte | 14,52 (passo 13, papel em dois passes) | 13,82 | 13,71 |
+| papel de parede sem recorte | 13,45 (passo 14, camadas por retângulo) | 13,50 | 13,88 |
+| camadas por retângulo, papel em dois passes | 14,49 (base) | | |
+| camada de cobertura duas vezes | 14,57 (passo 16) | | |
+
+- **Leitura A confirmada.** As camadas escondidas sob a água, recortadas
+  por um retângulo fino sob o scissor normal (o que comprovadamente tira
+  preenchimento), rendem o mesmo que sob o invertido: de 0,0 a 0,3 ms.
+  Caixa de tela cheia escondida é barata. O recorte fica, porque não
+  custa, mas a linha está esgotada: não há milissegundos ali.
+- **Dois passes custam.** Onde o papel de parede saiu em dois draws (um
+  por faixa ao lado do jogo) o quadro ficou cerca de 1 ms mais caro do que
+  com o mesmo recorte pelo invertido ou sem recorte nenhum: passos 0 e 13
+  contra 14 e 15, e a carga acompanha (102% e 101% contra 99% e 98%). São
+  dois draws a mais por quadro, seis vértices cada, os mesmos pixels. Não
+  sei a causa. `cover_use_keep` passou a aceitar no máximo um retângulo:
+  nenhum (o draw não é feito), um (scissor normal), dois ou mais
+  (invertido, como na 25b7809).
+- **O draw que não é feito funciona no console.** `skip=1.4` por quadro
+  nas janelas dos passos sem deslocamento (passe direito compartilhado e
+  3D desligado).
+- **Passo 16 não fechou.** A água duas vezes por olho subiu `gpu=` 0,08 ms
+  e a carga 1,6 ms (`gpuwait` de 3,2 para 4,4 ms, quadros acima do
+  orçamento de 81 para 179). `gpu=` conta do primeiro envio do quadro ao
+  último P3D e, com a carga acima de 100%, não separa GPU de espera. O
+  preço de um passe da água segue sem número; pela carga, perto de 0,8 ms
+  por passe.
+- **Ruído.** Entre os três logs o mesmo passo varia até 0,8 ms (passo 4:
+  12,68, 12,12 e 12,93). Diferença abaixo de 0,5 ms num passo só não
+  decide nada neste ponto; o que valeu aqui foram dois passos apontando
+  para o mesmo lado, repetidos na carga.
+
 **Deixado de lado, em ordem de interesse:**
 
 - Não refazer a limpeza da caixa de imagem pronta quando a camada é toda

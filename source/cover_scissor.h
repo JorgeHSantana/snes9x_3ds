@@ -3,20 +3,24 @@
 
 #include "occlusion_cull.h"
 
-// Cover scissor (perf-backlog F; Jorge's GPU Cost Probe 2026-12-31: with
-// the 3D frame limited by the GPU, a textured pixel costs about 10 ns and
-// most of the frame is fill). MMX3 ZP's dam keeps BG3 on the high
+// Cover scissor (perf-backlog F). MMX3 ZP's dam keeps BG3 on the high
 // priority, every tile opaque, windowed down to the water; under it the
 // main screen still drew the sprites, BG1 and the whole of BG2's scratch
 // image, and BG3 then painted over all of it. The PICA has no early depth
 // test: a fragment that loses is paid in full.
 //
 // While a layer draws that the cover hides, nothing of it is filled inside
-// the rectangle the cover is sure to paint: the draw runs once for each
-// rectangle the cut leaves of the target, under the plain scissor test
-// (cover_complement below says why not the inverted one). The image is the
-// same: the cover's opaque texels pass GEQUAL over whatever lies there and
-// write their own colour and depth.
+// the rectangle the cover is sure to paint. The draw is not made when the
+// cut is the whole target, runs under the plain scissor test when the cut
+// leaves one rectangle, and under the inverted test otherwise
+// (cover_use_keep below). The image is the same: the cover's opaque texels
+// pass GEQUAL over whatever lies there and write their own colour and
+// depth.
+//
+// What it is worth, measured on the console (three logs, 2026-12-31): 0.2
+// to 0.3 ms of a 13.5 ms frame at the dam, by either scissor test. Hidden
+// screen-sized boxes are cheap there; the estimate of 10 ns a pixel that
+// started this was wrong for them.
 //
 // Pure logic, host-tested: the cover's lowest plane, the rows it fills
 // from edge to edge, the rectangle, who it hides, and what the cut leaves.
@@ -137,14 +141,18 @@ static inline int cover_complement(const CoverRect *cut, int w, int h, CoverRect
     return n;
 }
 
-// One pass per kept rectangle, or one pass under the inverted test? Every
-// pass after the first submits the draw's vertices again (about 0.4 us
-// each, more than a tile's fill is worth), so a list of tiles is repeated
-// only when one rectangle is kept; a box of a few vertices always is.
-#define COVER_KEEP_EXTRA_VERTS 48
-static inline bool cover_use_keep(int verts, int nRects)
+// One pass per kept rectangle, or one pass under the inverted test? Only
+// when at most one rectangle is kept: none (the draw is not made) or one
+// (one pass under the plain test). Two passes were measured on the console
+// (Jorge's log of caf0fb4, 2026-12-31, MMX3 ZP dam, 3D on, Old mode): the
+// wallpaper drawn once per side strip left the frame about 1 ms of GPU
+// dearer than the same cut under the inverted test (14.49 against 13.34 ms,
+// and 13.45 with the wallpaper not cut at all), with two draws more per
+// frame and the same pixels filled. Why is not known; a second pass of a
+// screen-sized primitive is not free on the PICA, scissored or not.
+static inline bool cover_use_keep(int nRects)
 {
-    return nRects <= 1 || (nRects - 1) * verts <= COVER_KEEP_EXTRA_VERTS;
+    return nRects <= 1;
 }
 
 // Screen pixels to the framebuffer's (the LCD is the framebuffer turned a
