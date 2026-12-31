@@ -17,6 +17,7 @@
 #include "3dssettings.h"
 #include "3dslog.h"
 #include "gpu_probe.h"
+#include "cover_scissor.h"
 #include "3dslcd.h"
 #include "3dspmu.h"
 
@@ -503,16 +504,25 @@ void gpu3dsSetFragmentOperations(SGPURenderState *state, u64 diff) {
 static shaderProgram_s s_tilesVsOnlyProgram;
 static bool s_vsOnlyWanted = false, s_vsOnlyBound = false, s_probeScissorOn = false;
 
-// The cut rectangle (cover_scissor.h): while set, every draw drops its
-// fragments inside it - the inverted scissor test, in the bound target's
-// own framebuffer coordinates. Whoever sets it clears it.
+// The cut rectangle (cover_scissor.h): while set, no draw fills inside it,
+// in the bound target's own framebuffer coordinates. A draw runs once per
+// rectangle the cut leaves of the target (s_keep), each under the plain
+// scissor test, and not at all when it leaves none; a long list that
+// would run more than once draws under the inverted test instead.
+// Whoever sets it clears it.
 static bool s_cutOn = false;
 static int s_cut[4];
+static CoverRect s_keep[COVER_KEEP_MAX];
+static int s_keepN = 0;
 
-void gpu3dsSetCutRect(int left, int top, int right, int bottom)
+void gpu3dsSetCutRect(int left, int top, int right, int bottom, int targetW, int targetH)
 {
     s_cutOn = left >= 0 && top >= 0 && right > left && bottom > top;
     s_cut[0] = left; s_cut[1] = top; s_cut[2] = right; s_cut[3] = bottom;
+    if (s_cutOn) {
+        const CoverRect cut = { left, top, right, bottom };
+        s_keepN = cover_complement(&cut, targetW, targetH, s_keep);
+    }
 }
 
 void gpu3dsClearCutRect()
@@ -646,35 +656,46 @@ void gpu3dsDraw(SVertexList *list, const void* indices, int count, int from) {
     gpu3dsSetAttributeBuffers(list);
     const u64 profT1 = prof ? svcGetSystemTick() : 0;
 
-    const bool cut = g_gpuProbeMask.noFill && probeTiles;
-    if (cut) C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 1, 1);   // every draw: a target change resets the scissor
+    // the scissor is set for every draw: a target change resets it
+    const bool probeCut = g_gpuProbeMask.noFill && probeTiles;
+    int passes = 1;         // under a cut: one per kept rectangle, none when nothing is kept
+    bool keep = false;
+    if (probeCut) C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 1, 1);
     else if (s_cutOn) {
-        C3D_SetScissor(GPU_SCISSOR_INVERT, (u32)s_cut[0], (u32)s_cut[1], (u32)s_cut[2], (u32)s_cut[3]);
         GPU3DSExt.cutDraws++;
         GPU3DSExt.cutPx += (u32)((s_cut[2] - s_cut[0]) * (s_cut[3] - s_cut[1]));
+        // GPU Cost Probe step 15: the inverted test for every cut draw, as until 2026-12-31
+        keep = !g_gpuProbeMask.cutInvert && cover_use_keep((int)n, s_keepN);
+        if (!keep) C3D_SetScissor(GPU_SCISSOR_INVERT, (u32)s_cut[0], (u32)s_cut[1], (u32)s_cut[2], (u32)s_cut[3]);
+        else {
+            passes = s_keepN;
+            if (passes == 0) { GPU3DSExt.cutSkips++; s_frameDraws--; s_frameVerts -= n; }
+            else { s_frameDraws += (u32)(passes - 1); s_frameVerts += n * (u32)(passes - 1); }
+        }
     }
     else if (s_probeScissorOn) C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
-    s_probeScissorOn = cut || s_cutOn;
+    s_probeScissorOn = probeCut || s_cutOn;
 
-    if (vsOnly) {
-        // two vertices a tile, read as triangles: the same vertex shader
-        // runs, in whole triangles
-        const int n3 = (indices != NULL || from >= 0 ? count : list->count) / 3 * 3;
-        if (n3 > 0) {
-            if (indices != NULL) C3D_DrawElements(GPU_TRIANGLES, n3, C3D_UNSIGNED_SHORT, indices);
-            else C3D_DrawArrays(GPU_TRIANGLES, from >= 0 ? from : list->from, n3);
+    for (int p = 0; p < passes; p++) {
+        if (keep) C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)s_keep[p].x0, (u32)s_keep[p].y0, (u32)s_keep[p].x1, (u32)s_keep[p].y1);
+        if (vsOnly) {
+            // two vertices a tile, read as triangles: the same vertex shader
+            // runs, in whole triangles
+            const int n3 = (indices != NULL || from >= 0 ? count : list->count) / 3 * 3;
+            if (n3 > 0) {
+                if (indices != NULL) C3D_DrawElements(GPU_TRIANGLES, n3, C3D_UNSIGNED_SHORT, indices);
+                else C3D_DrawArrays(GPU_TRIANGLES, from >= 0 ? from : list->from, n3);
+            }
+        } else if (indices != NULL) {
+            C3D_DrawElements(list->primitive, count, C3D_UNSIGNED_SHORT, indices);
+        } else if (from >= 0) {
+            C3D_DrawArrays(list->primitive, from, count);
+        } else {
+            C3D_DrawArrays(list->primitive, list->from, list->count);
         }
-        if (indices == NULL && from < 0) {
-            list->from += list->count;
-            list->count = 0;
-        }
-    } else if (indices != NULL) {
-        C3D_DrawElements(list->primitive, count, C3D_UNSIGNED_SHORT, indices);
-    } else if (from >= 0) {
-        C3D_DrawArrays(list->primitive, from, count);
-    } else {
-        C3D_DrawArrays(list->primitive, list->from, list->count);
-
+    }
+    // a list drawn from its own cursor moves on, drawn or not
+    if (indices == NULL && from < 0) {
         list->from += list->count;
         list->count = 0;
     }

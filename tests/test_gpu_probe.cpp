@@ -1,7 +1,7 @@
 #include "doctest.h"
 #include "gpu_probe.h"
 
-GpuProbeMask g_gpuProbeMask = { false, false, false, false, false, false, false, false, false, false, false, false, false, false };
+GpuProbeMask g_gpuProbeMask = { false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false };
 
 TEST_CASE("gpu_probe: the masks remove one piece per step, then stack") {
     const GpuProbeMask base = gpu_probe_mask(0);
@@ -69,6 +69,26 @@ TEST_CASE("gpu_probe: the two fill cuts are each the baseline less one shortcut"
         CHECK(m.noBlur == base.noBlur); CHECK(m.noFog == base.noFog); CHECK(m.sharedRight == base.sharedRight);
         CHECK(m.flat2D == base.flat2D); CHECK(m.noCull == base.noCull);
         CHECK_FALSE(m.noFill); CHECK_FALSE(m.vsOnly); CHECK_FALSE(m.noLayerScratch);
+    }
+}
+
+TEST_CASE("gpu_probe: the last two steps are the baseline with one thing done another way") {
+    for (int step = 0; step < 15; step++) {
+        CHECK_FALSE(gpu_probe_mask(step).cutInvert);
+        CHECK_FALSE(gpu_probe_mask(step).coverTwice);
+    }
+    const GpuProbeMask base = gpu_probe_mask(0), inv = gpu_probe_mask(15), twice = gpu_probe_mask(16);
+    CHECK(inv.cutInvert); CHECK_FALSE(inv.coverTwice);
+    CHECK(twice.coverTwice); CHECK_FALSE(twice.cutInvert);
+    const GpuProbeMask *both[2] = { &inv, &twice };
+    for (int k = 0; k < 2; k++) {
+        const GpuProbeMask &m = *both[k];
+        CHECK(m.noGrade == base.noGrade); CHECK(m.noGlow == base.noGlow); CHECK(m.noShadows == base.noShadows);
+        CHECK(m.noBlur == base.noBlur); CHECK(m.noFog == base.noFog); CHECK(m.sharedRight == base.sharedRight);
+        CHECK(m.flat2D == base.flat2D); CHECK(m.noCull == base.noCull);
+        CHECK_FALSE(m.noFill); CHECK_FALSE(m.vsOnly); CHECK_FALSE(m.noLayerScratch);
+        // the cuts themselves stay on: the steps compare ways of cutting, and a pass under them
+        CHECK_FALSE(m.noCoverCut); CHECK_FALSE(m.noWallCut);
     }
 }
 

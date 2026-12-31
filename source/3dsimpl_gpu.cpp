@@ -1340,6 +1340,7 @@ void gpu3dsDrawLayers(SLayerList *list) {
         if (coverWanted && s_previewHighlightLayer < 0 &&
             !GPU3DSExt.render2x.enabled && GPU3DSExt.renderWidth == 256)
             coverLayer = coverFind(list, i, &coverRect, &coverPlane);
+        const int coverScreenRows = PPU.ScreenHeight > 0 && PPU.ScreenHeight <= 240 ? (int)PPU.ScreenHeight : 240;
 
         // Drop shadows (issue #77), one phase per target after the BGs and
         // before colour math (whose full-screen rects write z = 0 and wipe
@@ -1796,9 +1797,11 @@ void gpu3dsDrawLayers(SLayerList *list) {
             // each way out of this iteration leaves the next one its own
             gpu3dsClearCutRect();
             if (coverLayer >= 0 && (int)id != coverLayer && (int)id <= LAYER_OBJ) {
-                // the SNES targets' framebuffer is the vertex space: x, row
+                // the SNES targets' framebuffer is the vertex space: x, row.
+                // Its rows end at the screen's height: tiles and sprites are
+                // clipped to their segment, and no segment goes below it
                 if (cover_hides(coverPlane, coverLayerPlaneMax(list, (int)id, i)))
-                    gpu3dsSetCutRect(coverRect.x0, coverRect.y0, coverRect.x1, coverRect.y1);
+                    gpu3dsSetCutRect(coverRect.x0, coverRect.y0, coverRect.x1, coverRect.y1, GPU3DSExt.renderWidth, coverScreenRows);
             }
             // after every BG, before the colour math / brightness rects
             // zero the depth buffer (the backdrop draws first, before the sprites)
@@ -1871,8 +1874,13 @@ void gpu3dsDrawLayers(SLayerList *list) {
             // distance gains nothing from a fraction, only the #65 tear.
             // one raw draw of the layer's sections with the CURRENT uniforms
             auto drawPass = [&]() {
+              // GPU Cost Probe step 16: the cover's own pass twice (the same
+              // picture: its opaque texels pass GEQUAL over themselves), so
+              // the step's difference is the price of one pass of that layer
+              const int times = g_gpuProbeMask.coverTwice && (int)id == coverLayer && !GPU3DS.stereoGhostPass ? 2 : 1;
+              for (int rep = 0; rep < times; rep++) {
                 if (id <= LAYER_BG3 && layerScratchDraw(i, id, &list->sections[from]))
-                    return;
+                    continue;
                 if (id >= LAYER_BACKDROP) {
                     gpu3dsDrawVerticalSectionLayer(layer, from, to);
                 } else if (list->useDrawArraysForTiledLayers) {
@@ -1886,6 +1894,7 @@ void gpu3dsDrawLayers(SLayerList *list) {
                     list->iboDirty = true;
                     gpu3dsDrawTiledLayer(layer, indices, from, to, at >= 0);
                 }
+              }
             };
 
             // the two blur ghost passes for whatever dims are set - the

@@ -267,6 +267,7 @@ typedef struct
     u32             flushSvcFails;   // direct kernel flushes that failed and went through the GSP service (svcfail=)
     u32             cutDraws;        // draws that ran under a cut rectangle (cover_scissor.h), the whole window (cut draws=)
     u64             cutPx;           // ...and the pixels of those rectangles, summed (cut kpx=)
+    u32             cutSkips;        // ...of those draws, the ones not made: the cut left nothing of the target (cut skip=)
     EyeProfile      eyeProf;         // where an eye's pass spends its time, sampled (perf line [perf][eye])
     bool            probeDumpDraws;  // GPU Cost Probe: log every gpu3dsDraw of this frame (cleared at FrameEnd)
     bool            stereoOnLastFrame; // the 3D slider was up on the last drawn frame

@@ -901,6 +901,47 @@ desenhados quatro vezes por quadro). Próximo passo: medir o preço de um
 quad grande texturizado num passo próprio do probe e refazer essa conta
 antes de mexer.
 
+**Releitura do mesmo log, com a lista de draws (2026-12-31, tarde).** A
+conclusão acima supõe que o scissor invertido tira o preenchimento no
+console, e isso nunca foi medido. A lista de draws do log mostra o que
+ficava debaixo da água na tela principal, por olho: sprites (122
+vértices), BG1 (288), a caixa do BG2 e os dois ghosts do blur dela. São
+dez caixas de tela cheia por quadro sob o recorte, e o quadro com e sem
+ele difere 0,16 ms. O passo 4 (sem blur) tira oito caixas e rende 0,87 ms.
+As duas leituras que sobram: (A) caixa grande custa pouco, de 0,1 a
+0,2 ms, e não há o que ganhar ali; (B) o teste invertido não poupa nada
+no PICA e o recorte nunca valeu. O teste normal poupa com certeza: foi
+ele, num pixel, que tirou 4,7 ms no passo 10. As contas de preço por
+tile e por pixel feitas com este log não fecham entre si (o passo 8, 2D,
+sai mais barato do que qualquer par de preços que explique o passo 6), e
+o Jorge estava andando: a contagem de tiles muda de passo para passo.
+
+**Feito em seguida (recorte por retângulos mantidos).** O draw recortado
+roda uma vez por retângulo que o recorte deixa da tela (`cover_complement`,
+até quatro), cada um sob o scissor normal, e não roda quando não sobra
+nada (cobertura de tela inteira com deslocamento zero). Lista longa que
+teria de ser enviada mais de uma vez fica no invertido
+(`cover_use_keep`: no máximo 48 vértices repetidos). Com deslocamento
+inteiro (modo Stepped) as colunas da cobertura são exatas, sem o pixel de
+folga de cada lado. O papel de parede usa o mesmo caminho: de dois a
+quatro retângulos em volta do jogo. No ponto do Jorge a cobertura é a
+tela inteira menos uma faixa da largura do deslocamento do BG3: um
+retângulo, um passe, os mesmos vértices de antes.
+
+**Como ler no próximo log** (parado na represa, 3D ligado, modo Old):
+
+- passo 13 menos passo 0: o que o recorte poupa agora.
+- passo 15 menos passo 0: o que o jeito novo ganha do invertido. Igual ao
+  de cima e acima de uns 0,5 ms: leitura B, o invertido nunca poupou.
+  Os dois perto de zero: leitura A, caixa grande é barata, e o alvo volta
+  a ser a quantidade de tiles.
+- passo 16 menos passo 0: um passe a mais do BG3 por olho. Dividido por
+  duas vezes os tiles dele (`opaque-tiles`), é o preço inteiro de um tile
+  (vértice, geometria e preenchimento). Com ele e o preço da caixa dá
+  para refazer as constantes do `layer_scratch.h` e saber se a água pela
+  imagem pronta paga.
+- `[perf][flush] ... skip=`: draws recortados que nem foram feitos.
+
 **Deixado de lado, em ordem de interesse:**
 
 - Não refazer a limpeza da caixa de imagem pronta quando a camada é toda

@@ -11,13 +11,15 @@
 // image, and BG3 then painted over all of it. The PICA has no early depth
 // test: a fragment that loses is paid in full.
 //
-// While a layer draws that the cover hides, the scissor test (inverted)
-// drops its fragments inside the rectangle the cover is sure to paint. The
-// image is the same: the cover's opaque texels pass GEQUAL over whatever
-// lies there and write their own colour and depth.
+// While a layer draws that the cover hides, nothing of it is filled inside
+// the rectangle the cover is sure to paint: the draw runs once for each
+// rectangle the cut leaves of the target, under the plain scissor test
+// (cover_complement below says why not the inverted one). The image is the
+// same: the cover's opaque texels pass GEQUAL over whatever lies there and
+// write their own colour and depth.
 //
 // Pure logic, host-tested: the cover's lowest plane, the rows it fills
-// from edge to edge, the rectangle, and who it hides.
+// from edge to edge, the rectangle, who it hides, and what the cut leaves.
 
 // rectangles below this are not worth the state change
 #define COVER_SCISSOR_MIN_PX 2048
@@ -78,13 +80,16 @@ static inline bool cover_rows(const OcclWindowMap *m, int segY0, int segY1, int 
     return best1 > best0;
 }
 
-// The columns the cover fills this eye: occl_cover_span for its two shifts,
-// one pixel in from each end for a fractional (Continuous) shift.
+// The columns the cover fills this eye: occl_cover_span for its two shifts.
+// A fractional (Continuous) shift lands its edge between two pixels: one
+// pixel in from each end. Whole shifts (Stepped) put the edges on pixel
+// borders and the span is exact.
 static inline bool cover_columns(float sc0, float sc1, int width, int *x0, int *x1)
 {
     float L, R;
     occl_cover_span(sc0, sc1, width, &L, &R);
-    int a = occl_ceil_int(L) + 1, b = occl_floor_int(R) - 1;
+    const bool whole = sc0 == (float)(int)sc0 && sc1 == (float)(int)sc1;
+    int a = occl_ceil_int(L) + (whole ? 0 : 1), b = occl_floor_int(R) - (whole ? 0 : 1);
     if (a < 0) a = 0;
     if (b > width) b = width;
     *x0 = a; *x1 = b;
@@ -101,6 +106,45 @@ static inline bool cover_rect_worth(const CoverRect *r)
 static inline bool cover_hides(int coverPlane, int layerPlaneMax)
 {
     return coverPlane >= 0 && layerPlaneMax < coverPlane;
+}
+
+// What the cut leaves of a w x h target: up to four rectangles that do not
+// overlap and, with the cut, make up the whole target - the bands above
+// and below it across the whole width, the strips left and right over its
+// own rows. Returns how many (0: the cut is the whole target). A cut that
+// misses the target leaves all of it.
+//
+// Console, 2026-12-31 (25b7809, GPU Cost Probe): the inverted scissor test
+// took nothing measurable off ten full-screen draws a frame, where the
+// plain test on one pixel had taken 4.7 ms off the tile lists. So a cut
+// draw runs once per kept rectangle under the plain test, and not at all
+// when nothing is kept.
+#define COVER_KEEP_MAX 4
+static inline int cover_complement(const CoverRect *cut, int w, int h, CoverRect out[COVER_KEEP_MAX])
+{
+    int x0 = cut->x0 < 0 ? 0 : cut->x0, y0 = cut->y0 < 0 ? 0 : cut->y0;
+    int x1 = cut->x1 > w ? w : cut->x1, y1 = cut->y1 > h ? h : cut->y1;
+    int n = 0;
+    if (w <= 0 || h <= 0) return 0;
+    if (x1 <= x0 || y1 <= y0) {
+        out[0].x0 = 0; out[0].y0 = 0; out[0].x1 = w; out[0].y1 = h;
+        return 1;
+    }
+    if (y0 > 0) { out[n].x0 = 0;  out[n].y0 = 0;  out[n].x1 = w;  out[n].y1 = y0; n++; }
+    if (y1 < h) { out[n].x0 = 0;  out[n].y0 = y1; out[n].x1 = w;  out[n].y1 = h;  n++; }
+    if (x0 > 0) { out[n].x0 = 0;  out[n].y0 = y0; out[n].x1 = x0; out[n].y1 = y1; n++; }
+    if (x1 < w) { out[n].x0 = x1; out[n].y0 = y0; out[n].x1 = w;  out[n].y1 = y1; n++; }
+    return n;
+}
+
+// One pass per kept rectangle, or one pass under the inverted test? Every
+// pass after the first submits the draw's vertices again (about 0.4 us
+// each, more than a tile's fill is worth), so a list of tiles is repeated
+// only when one rectangle is kept; a box of a few vertices always is.
+#define COVER_KEEP_EXTRA_VERTS 48
+static inline bool cover_use_keep(int verts, int nRects)
+{
+    return nRects <= 1 || (nRects - 1) * verts <= COVER_KEEP_EXTRA_VERTS;
 }
 
 // Screen pixels to the framebuffer's (the LCD is the framebuffer turned a

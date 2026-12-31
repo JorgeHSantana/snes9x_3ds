@@ -788,7 +788,7 @@ static void impl3dsSceneRenderEye(bool firstFrame, bool paused, SVertexList *lis
 			CoverRect fb;
 			cover_screen_to_fb(gameScreenViewport.sx0, gameScreenViewport.sy0, gameScreenViewport.sx1, gameScreenViewport.sy1,
 				settings3DS.GameScreenWidth, SCREEN_HEIGHT, &fb);
-			gpu3dsSetCutRect(fb.x0, fb.y0, fb.x1, fb.y1);
+			gpu3dsSetCutRect(fb.x0, fb.y0, fb.x1, fb.y1, SCREEN_HEIGHT, settings3DS.GameScreenWidth);
 		}
 		img3dsDrawBackground(UI_BG_GAME, paused, 0.0f);
 		gpu3dsClearCutRect();

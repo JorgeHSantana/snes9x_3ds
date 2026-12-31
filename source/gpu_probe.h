@@ -12,7 +12,7 @@
 
 #define GPU_PROBE_STEP_FRAMES   300   // 5 s at 60 Hz
 #define GPU_PROBE_SETTLE_FRAMES  60   // the Auto crossfades and the pacer settle: not counted
-#define GPU_PROBE_STEPS          15
+#define GPU_PROBE_STEPS          17
 
 struct GpuProbeMask {
     bool noGrade;       // the output colour grade (stages 1-5 of the blit)
@@ -33,6 +33,9 @@ struct GpuProbeMask {
     bool noLayerScratch;  // the layer scratch images off (layer_scratch.h): every pass of a BG draws its tiles
     bool noCoverCut;      // the cover scissor off (cover_scissor.h): the layers under an opaque BG fill their pixels again
     bool noWallCut;       // the wallpaper drawn under the game window again
+    // the full configuration with one thing done another way: reads against step 0
+    bool cutInvert;       // every cut draw under the inverted scissor test, once (the way until 2026-12-31), not once per kept rectangle
+    bool coverTwice;      // the cover layer's pass drawn twice an eye: the difference is the price of one pass of it
 };
 
 struct GpuProbeState {
@@ -66,13 +69,15 @@ static inline const char *gpu_probe_name(int step)
     case 12: return "no layer scratch image";
     case 13: return "no cover scissor";
     case 14: return "wallpaper under the game";
+    case 15: return "cuts by inverted scissor";
+    case 16: return "cover layer drawn twice";
     default: return "?";
     }
 }
 
 static inline GpuProbeMask gpu_probe_mask(int step)
 {
-    GpuProbeMask m = { false, false, false, false, false, false, false, false, false, false, false, false, false, false };
+    GpuProbeMask m = { false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false };
     switch (step) {
     case 1: m.noGrade = true; break;
     case 2: m.noGlow = true; break;
@@ -93,6 +98,8 @@ static inline GpuProbeMask gpu_probe_mask(int step)
     case 12: m.noLayerScratch = true; break;
     case 13: m.noCoverCut = true; break;
     case 14: m.noWallCut = true; break;
+    case 15: m.cutInvert = true; break;
+    case 16: m.coverTwice = true; break;
     default: break;
     }
     return m;

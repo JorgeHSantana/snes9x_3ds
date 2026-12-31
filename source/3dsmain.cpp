@@ -57,7 +57,7 @@ extern uint32 g_apuSleeps;   // apu.cpp: SPC700 sleeps on a proven fixed point
 #ifdef PROBE_GPU_STEP
 GpuProbeMask g_gpuProbeMask = gpu_probe_mask(PROBE_GPU_STEP);
 #else
-GpuProbeMask g_gpuProbeMask = { false, false, false, false, false, false, false, false, false, false, false, false, false, false };
+GpuProbeMask g_gpuProbeMask = { false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false };
 #endif
 static GpuProbeState s_gpuProbe = { false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, 0 };
 #include "3dslcd.h"
@@ -1674,9 +1674,9 @@ void makeOptionMenu(std::vector<SMenuItem>& items, std::vector<SMenuTab>& menuTa
             g_gpuProbeMask = gpu_probe_current_mask(&s_gpuProbe);
             log3dsWrite("[probe][gpu] start: %d steps x %d frames (%d settle), 3d=%s shadows=%d glow=%d", GPU_PROBE_STEPS, GPU_PROBE_STEP_FRAMES, GPU_PROBE_SETTLE_FRAMES,
                 GPU3DSExt.stereoOnLastFrame ? "on" : "off", settings3DS.ShadowsMode, settings3DS.GlowMode);
-            notif3dsTrigger(Notif::Misc, Notif::Type::Info, settings3DS.GameScreen, 5000, "GPU cost probe: 75 s, stand still (10 s of it draw no tiles)");
+            notif3dsTrigger(Notif::Misc, Notif::Type::Info, settings3DS.GameScreen, 5000, "GPU cost probe: 85 s, stand still (10 s of it draw no tiles)");
             GPU3DS.emulatorState = EMUSTATE_EMULATE;
-        }, MenuItemType::Action, "  GPU Cost Probe (75 s, to the log)"_s, ""_s);
+        }, MenuItemType::Action, "  GPU Cost Probe (85 s, to the log)"_s, ""_s);
         items.back().PickerDescription = "Measures what each part of the render costs the\nGPU: back in the game, switches one piece off\nevery 5 s (colour grade, glow, shadows, blur,\nfade/haze, the right eye, 3D) and logs each step.\nSend the log afterwards.";
     }
     AddMenuDisabledOption(items, ""_s);
@@ -4650,14 +4650,15 @@ void emulatorLoop()
                     // where the mid-frame splits' time goes: the cache flush calls
                     // (count, time, bytes), the tile atlas's dirty range among
                     // them, and C3D_FrameSplit itself. Per frame of the window
-                    log3dsWrite("[perf][flush] us/frame calls=%u.%u fus=%u fkb=%u | atlas us=%u kb=%u | split=%u splitgx=%u svcfail=%u | cut draws=%u.%u kpx=%u",
+                    log3dsWrite("[perf][flush] us/frame calls=%u.%u fus=%u fkb=%u | atlas us=%u kb=%u | split=%u splitgx=%u svcfail=%u | cut draws=%u.%u kpx=%u skip=%u.%u",
                         (unsigned)(GPU3DSExt.flushCalls / N), (unsigned)(GPU3DSExt.flushCalls * 10 / N % 10),
                         (unsigned)(GPU3DSExt.flushCallTicks / N / TPU), (unsigned)(GPU3DSExt.flushBytes / N / 1024),
                         (unsigned)(GPU3DSExt.atlasFlushTicks / N / TPU), (unsigned)(GPU3DSExt.atlasFlushBytes / N / 1024),
                         (unsigned)(GPU3DSExt.splitTicks / N / TPU), (unsigned)(GPU3DSExt.splitGxTicks / N / TPU),
                         (unsigned)GPU3DSExt.flushSvcFails,
-                        // cover_scissor.h: draws under a cut rectangle and the pixels of those rectangles, per frame
-                        (unsigned)(GPU3DSExt.cutDraws / N), (unsigned)(GPU3DSExt.cutDraws * 10 / N % 10), (unsigned)(GPU3DSExt.cutPx / N / 1000));
+                        // cover_scissor.h: draws under a cut rectangle, the pixels of those rectangles and, of those draws, the ones not made, per frame
+                        (unsigned)(GPU3DSExt.cutDraws / N), (unsigned)(GPU3DSExt.cutDraws * 10 / N % 10), (unsigned)(GPU3DSExt.cutPx / N / 1000),
+                        (unsigned)(GPU3DSExt.cutSkips / N), (unsigned)(GPU3DSExt.cutSkips * 10 / N % 10));
                     // where an eye's pass goes, from the sampled drawn frames
                     // (eye_profile.h): per pass, the draw calls by phase with
                     // the state side and citro3d's apart, the index loops
@@ -4676,7 +4677,7 @@ void emulatorLoop()
                     }
                     eye_profile_window_reset(&GPU3DSExt.eyeProf);
                     GPU3DSExt.flushSvcFails = 0;
-                    GPU3DSExt.cutDraws = 0; GPU3DSExt.cutPx = 0;
+                    GPU3DSExt.cutDraws = 0; GPU3DSExt.cutPx = 0; GPU3DSExt.cutSkips = 0;
                     GPU3DSExt.flushCallTicks = GPU3DSExt.flushBytes = GPU3DSExt.atlasFlushTicks = GPU3DSExt.atlasFlushBytes = GPU3DSExt.splitGxTicks = 0;
                     for (int k = 0; k < 2; k++) { s_splitN[k] = s_splitOver[k] = 0; s_splitLoad[k] = s_splitCore[k] = s_splitDraw[k] = s_splitMax[k] = 0; }
                     s_prevCore = s_prevDraw = 0;

@@ -70,19 +70,103 @@ TEST_CASE("cover_scissor: rows no window section drew are left alone") {
     CHECK_FALSE(cover_rows(&none, 0, 223, &y0, &y1));
 }
 
-TEST_CASE("cover_scissor: the columns follow the cover's shift, a pixel in from each end") {
-    int x0 = -1, x1 = -1;
+TEST_CASE("cover_scissor: the columns follow the cover's shift, exact for whole shifts") {
+    int x0, x1;
     CHECK(cover_columns(0.0f, 0.0f, 256, &x0, &x1));
-    CHECK(x0 == 1); CHECK(x1 == 255);
-    // shifted right by 2 in one priority: the left 2 columns may be bare
+    CHECK(x0 == 0); CHECK(x1 == 256);
+    // the two priorities shift apart: only where both still paint
     CHECK(cover_columns(0.0f, 2.0f, 256, &x0, &x1));
-    CHECK(x0 == 3); CHECK(x1 == 255);
+    CHECK(x0 == 2); CHECK(x1 == 256);
     CHECK(cover_columns(-3.0f, 0.0f, 256, &x0, &x1));
-    CHECK(x0 == 1); CHECK(x1 == 252);
-    // a fractional shift rounds inwards
+    CHECK(x0 == 0); CHECK(x1 == 253);
+    CHECK(cover_columns(-3.0f, 2.0f, 256, &x0, &x1));
+    CHECK(x0 == 2); CHECK(x1 == 253);
+    CHECK_FALSE(cover_columns(200.0f, -200.0f, 256, &x0, &x1));
+}
+
+TEST_CASE("cover_scissor: a fractional shift keeps a pixel in from each end") {
+    int x0, x1;
     CHECK(cover_columns(1.5f, 1.5f, 256, &x0, &x1));
     CHECK(x0 == 3); CHECK(x1 == 256);
-    CHECK_FALSE(cover_columns(200.0f, -200.0f, 256, &x0, &x1));
+    CHECK(cover_columns(-0.5f, -0.5f, 256, &x0, &x1));
+    CHECK(x0 == 1); CHECK(x1 == 254);
+    // one whole, one not: still the careful span
+    CHECK(cover_columns(0.0f, 0.25f, 256, &x0, &x1));
+    CHECK(x0 == 2); CHECK(x1 == 255);
+}
+
+namespace {
+// every pixel of a w x h target lies in the cut or in exactly one kept rectangle
+bool tiles(const CoverRect *cut, int w, int h, const CoverRect *keep, int n)
+{
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int hits = (x >= cut->x0 && x < cut->x1 && y >= cut->y0 && y < cut->y1) ? 1 : 0;
+            for (int k = 0; k < n; k++)
+                if (x >= keep[k].x0 && x < keep[k].x1 && y >= keep[k].y0 && y < keep[k].y1) hits++;
+            if (hits != 1) return false;
+        }
+    for (int k = 0; k < n; k++)
+        if (keep[k].x0 < 0 || keep[k].y0 < 0 || keep[k].x1 > w || keep[k].y1 > h ||
+            keep[k].x1 <= keep[k].x0 || keep[k].y1 <= keep[k].y0) return false;
+    return true;
+}
+}
+
+TEST_CASE("cover_scissor: what a cut leaves is up to four rectangles that tile the rest") {
+    CoverRect keep[COVER_KEEP_MAX];
+    // MMX3 ZP's dam: the water from row 192 down, three columns short on the left
+    const CoverRect dam = { 3, 192, 256, 224 };
+    int n = cover_complement(&dam, 256, 224, keep);
+    CHECK(n == 2);
+    CHECK(tiles(&dam, 256, 224, keep, n));
+    // in the middle: all four
+    const CoverRect mid = { 40, 30, 200, 180 };
+    n = cover_complement(&mid, 256, 224, keep);
+    CHECK(n == 4);
+    CHECK(tiles(&mid, 256, 224, keep, n));
+    // the whole screen but a strip: one
+    const CoverRect strip = { 0, 0, 252, 224 };
+    n = cover_complement(&strip, 256, 224, keep);
+    CHECK(n == 1);
+    CHECK(keep[0].x0 == 252); CHECK(keep[0].x1 == 256); CHECK(keep[0].y0 == 0); CHECK(keep[0].y1 == 224);
+    // the game window on the turned top screen: the wallpaper's two sides
+    const CoverRect win = { 8, 72, 232, 328 };
+    n = cover_complement(&win, 240, 400, keep);
+    CHECK(n == 4);
+    CHECK(tiles(&win, 240, 400, keep, n));
+}
+
+TEST_CASE("cover_scissor: a cut over the whole target leaves nothing, one that misses leaves it all") {
+    CoverRect keep[COVER_KEEP_MAX];
+    const CoverRect all = { 0, 0, 256, 224 };
+    CHECK(cover_complement(&all, 256, 224, keep) == 0);
+    const CoverRect over = { -4, -4, 300, 240 };
+    CHECK(cover_complement(&over, 256, 224, keep) == 0);
+    const CoverRect off = { 300, 0, 400, 224 };
+    int n = cover_complement(&off, 256, 224, keep);
+    CHECK(n == 1);
+    CHECK(keep[0].x0 == 0); CHECK(keep[0].y0 == 0); CHECK(keep[0].x1 == 256); CHECK(keep[0].y1 == 224);
+    const CoverRect empty = { 10, 10, 10, 50 };
+    CHECK(cover_complement(&empty, 256, 224, keep) == 1);
+    // a cut reaching past the target is clipped to it
+    const CoverRect past = { 100, 100, 300, 300 };
+    n = cover_complement(&past, 256, 224, keep);
+    CHECK(n == 2);
+    const CoverRect clipped = { 100, 100, 256, 224 };
+    CHECK(tiles(&clipped, 256, 224, keep, n));
+    CHECK(cover_complement(&all, 0, 224, keep) == 0);
+}
+
+TEST_CASE("cover_scissor: a tile list is repeated for one kept rectangle only, a box for any") {
+    CHECK(cover_use_keep(1914, 0));     // nothing kept: the draw is not made
+    CHECK(cover_use_keep(1914, 1));
+    CHECK_FALSE(cover_use_keep(288, 2));
+    CHECK_FALSE(cover_use_keep(122, 4));
+    CHECK(cover_use_keep(2, 4));        // a scratch box
+    CHECK(cover_use_keep(6, 4));        // the wallpaper
+    CHECK(cover_use_keep(48, 2));
+    CHECK_FALSE(cover_use_keep(50, 2));
 }
 
 TEST_CASE("cover_scissor: only layers wholly below the cover are hidden") {
