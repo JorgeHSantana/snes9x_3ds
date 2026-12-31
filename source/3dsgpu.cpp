@@ -661,17 +661,19 @@ void gpu3dsDraw(SVertexList *list, const void* indices, int count, int from) {
     t3dsStopTimer(TIMER_DRAW);
 }
 
-// GPU busy time: a thread that only waits for the P3D event (command list
-// processed) and stamps the tick. citro3d itself waits on its GX queue
-// callback, not on this LightEvent, so nothing is taken from it.
+// GPU busy time: the tick of each P3D event (command list processed).
+// libctru's GSP thread wakes on the main thread's core for that interrupt
+// anyway and runs a callback of ours, which stamps the tick with no thread
+// of ours waking. citro3d itself waits on its GX queue callback, not on
+// this slot, so nothing is taken from it.
 //
-// The thread is one more switch away from the main thread at every P3D
-// interrupt, on the main thread's core. libctru's GSP thread wakes there
-// for the interrupt anyway and can run a callback of ours, which stamps
-// the same tick with no thread of ours waking. Which of the two stamps is
-// the test switch's to say (pmu_profile.h, PMU_P3D_*); with the switch off
-// it is the thread, as before.
-static volatile bool s_p3dByCallback = false;
+// Until 2026-12-31 a thread of ours waited for the event and stamped: one
+// more switch away from the main thread at every P3D interrupt. On the
+// console (afdf6c9, five alternations of 30 s) the callback took 1% off
+// the core's window, drawn and skipped frames alike. The thread stays,
+// parked, as the test switch's other half (pmu_profile.h, PMU_P3D_*);
+// with the switch off the callback stamps.
+static volatile bool s_p3dByCallback = true;
 static LightEvent    s_p3dThreadPark;
 
 static inline void gpu3dsP3DStamp()
@@ -708,17 +710,18 @@ static void gpu3dsStartP3DThread()
     s32 prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     LightEvent_Init(&s_p3dThreadPark, RESET_ONESHOT);
-    threadCreate(gpu3dsP3DThread, NULL, 0x800, prio - 2, -2, true);   // above the main thread: stamps before it resumes
+    threadCreate(gpu3dsP3DThread, NULL, 0x800, prio - 2, -2, true);   // above the main thread: stamps before it resumes (parks at once: the callback stamps)
+    gspSetEventCallback(GSPGPU_EVENT_P3D, gpu3dsP3DCallback, NULL, false);
 }
 
 // The test switch's census of the GSP interrupts, and who stamps the P3D
-// one. Off: no callback of ours is left with libctru and the thread stamps.
+// one. Off: only the P3D callback is left with libctru, and it stamps.
 void gpu3dsPmuCensus(bool on, bool p3dByCallback)
 {
     static const GSPGPU_Event other[] = { GSPGPU_EVENT_PSC0, GSPGPU_EVENT_PSC1, GSPGPU_EVENT_PPF, GSPGPU_EVENT_DMA };
     for (unsigned i = 0; i < sizeof(other) / sizeof(other[0]); i++)
         gspSetEventCallback(other[i], on ? gpu3dsGspOtherCallback : NULL, NULL, false);
-    const bool byCallback = on && p3dByCallback;
+    const bool byCallback = !on || p3dByCallback;
     if (byCallback) {
         gspSetEventCallback(GSPGPU_EVENT_P3D, gpu3dsP3DCallback, NULL, false);
         s_p3dByCallback = true;         // the thread parks at its next wake

@@ -781,7 +781,7 @@ Possível: só armar os ganchos quando o A1 está ligado para o jogo (segunda
 tabela de opcodes sem eles). Dobra o código, o que briga com o E2. Deixar
 para o fim e só se o E0 mostrar que o gasto é por instrução.
 
-### E7. Visitas dentro da janela do core (em medição, 2026-12-27)
+### E7. Visitas dentro da janela do core (medido, 2026-12-31: encerrado)
 
 **Situação.** Os contadores do processador (chave de teste, nightly
 1d2417d) dão 11,9 mil faltas de instrução por quadro desenhado na represa,
@@ -798,6 +798,36 @@ thread e um callback da libctru. Se o custo por visita explicar a
 diferença: carimbo por callback de vez, e depois olhar quantas listas de
 comando terminam no meio do core. Se não explicar: tocar o fluxo de linhas
 do rastro no console (diário de 2026-12-27).
+
+**Resultado (afdf6c9, 2026-12-31).** O carimbo por callback tira 1% da
+janela do core e entrou de vez. As visitas levam de 0,5 a 1,1 ms por quadro
+desenhado, quase tudo trabalho necessário (áudio da libctru, fila do GPU);
+explicam 2,7 mil das faltas de instrução e sobram uns 3 mil sem dono
+(0,4 ms no máximo). Não vale outra rodada. Ver F abaixo: nesta cena o core
+deixou de ser o limite.
+
+## F. GPU no quadro 3D (aberto em 2026-12-31)
+
+**Situação.** Represa do MMX3 com 3D ligado, modo Old: o quadro desenhado
+gasta 12,4 ms de CPU e leva 15,3 ms, porque espera cerca de 3 ms em
+`C3D_FrameBegin` pela GPU do quadro anterior (`gpuwait=`). A GPU leva
+13,6 ms por quadro (`gpu=`) mais as transferências de tela, e só começa
+uns 1,6 ms depois do `FrameBegin`. O período é o da GPU: com espera, tirar
+tempo do core não baixa a carga. Os controles Auto já estão no mínimo.
+
+**Regra de leitura.** Antes de mexer no core por causa de um log, olhar
+`gpuwait=`: se passar de 1 ms por quadro desenhado, o limite é a GPU.
+
+**Estratégia.** (1) Lista de preços na build atual: `GPU Cost Probe` do
+menu, na represa em modo Old. (2) Cortar a peça mais cara mantendo a
+imagem. Candidatos a medir, não decididos: passadas por olho, o que o olho
+direito refaz, transferências de tela que não mudam, e o intervalo entre o
+`FrameBegin` e a primeira submissão (trabalho de índice que não precisa do
+buffer de comandos). (3) O que não couber vira campo de custo por modelo,
+que é o #88 (3D: perfil de cena por modelo de console).
+
+**Não serve.** Encurtar o quadro pulado (não esperar a GPU nele): o
+`paceFrame` não acumula crédito, o número de pulos não muda.
 
 ### Não fazer agora
 
@@ -835,5 +865,6 @@ do rastro no console (diário de 2026-12-27).
 
 **Core no Old 3DS (2026-11-13):** E0 (medir) primeiro e sozinho; depois E1,
 E2 parte 1, E2 parte 2, E3, E4, E5, nessa ordem, reavaliando a cada número
-do console. E6 só se o E0 apontar custo por instrução. Desde 2026-12-27 a frente
-aberta é o E7 (o que entra no meio do core), que depende de um log do console.
+do console. E6 só se o E0 apontar custo por instrução. O E7 fechou em
+2026-12-31. Desde então a frente aberta é a F (GPU no quadro 3D): com 3D
+ligado o core não é mais o limite.
