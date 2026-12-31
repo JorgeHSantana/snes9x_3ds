@@ -5300,7 +5300,14 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
 
         if (header->bitsPerSample != streaminfoBitsPerSample) {
             /* If this subframe has a different bitsPerSample then streaminfo or the first frame, reject it */
-            return DRFLAC_FALSE;
+            /*
+            snes9x_3ds local change (2026-12-31): upstream returns DRFLAC_FALSE here. This runs before the header's CRC is
+            checked, so a false sync code inside compressed audio that happens to name another sample size ended the scan
+            for the next frame. A binary search probe starts at an arbitrary byte, met one, gave up, and the seek fell back
+            to reading the stream from its first byte (30 s for a track 69 s in on an Old 3DS). The header is still never
+            decoded: it is skipped like any other false sync. tests/test_msu1_flac.cpp holds the case.
+            */
+            continue;
         }
 
         if (!drflac__read_uint8(bs, 8, &header->crc8)) {

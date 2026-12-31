@@ -837,7 +837,7 @@ O log do probe traz a lista de draws do quadro (68 em Full, 21 por olho).
 **Não serve.** Encurtar o quadro pulado (não esperar a GPU nele): o
 `paceFrame` não acumula crédito, o número de pulos não muda.
 
-### F1. Recorte do que fica escondido (feito, 2026-12-31; falta o número do console)
+### F1. Recorte do que fica escondido (feito, 2026-12-31; no console rendeu pouco)
 
 **Leitura da lista de draws.** Por olho: retângulos de profundidade; tela
 sub (limpeza, sprites, BG1, caixa do BG2 mais ghosts, sombras); tela
@@ -878,6 +878,28 @@ base é o preço do corte. Estimativa antes de medir, com a água em 83% das
 linhas: 1 ms ou mais da cobertura e de 0,3 a 1,1 ms do papel de parede.
 É a primeira vez que o scissor invertido roda no console (o normal já
 rodou, no passo sem preenchimento do probe).
+
+**Resultado no console (25b7809, modo Old, jogando).** O recorte vale:
+`cut draws` 6,3 a 6,9 e `kpx` 371 a 408 por quadro da janela, uns 8
+draws e 480 mil pixels de retângulo por quadro desenhado. No ponto do
+Jorge a água cobre a tela principal inteira. O ganho não aparece: passo
+13 (sem o recorte) 13,71 ms contra 13,55 da base, passo 14 (papel de
+parede inteiro) 13,88, com os passos vizinhos variando 0,3 ms entre si.
+No máximo 0,3 ms somados, não o 1 a 2 ms estimado.
+
+**O que isso corrige na lista de preços.** O "pixel texturizado a 10 ns"
+saiu de tiles (passo 6 menos passo 10) e foi aplicado a quads grandes. A
+caixa da imagem pronta tem 57 mil pixels por olho e recortá-la inteira
+não rendeu 0,3 ms: num quad grande o pixel custa no máximo uns 2 a 3 ns,
+como o sem textura. O que o passo 10 tira (4,7 ms neste log) é custo por
+tile pequeno, cerca de 1,2 us por quad, não por área. Consequência: o que
+baixa a GPU é desenhar menos quads pequenos, não menos área. As
+constantes do `layer_scratch.h` (9 ns por pixel da caixa) estão altas
+para a caixa, então a decisão de quais camadas ganham imagem pronta deve
+estar recusando camadas que pagariam (o BG3 da água são 957 tiles
+desenhados quatro vezes por quadro). Próximo passo: medir o preço de um
+quad grande texturizado num passo próprio do probe e refazer essa conta
+antes de mexer.
 
 **Deixado de lado, em ordem de interesse:**
 

@@ -3,6 +3,9 @@
 #include "msu_flow.h"
 #include <atomic>
 #include <cstring>
+#ifdef __3DS__
+#include <3ds.h>   // svcGetSystemTick, for ra_ticks below
+#endif
 
 #define DR_FLAC_NO_OGG
 #pragma GCC diagnostic push
@@ -12,8 +15,11 @@
 #pragma GCC diagnostic pop
 
 namespace {
-// host tests have no svcGetSystemTick; a zero clock just mutes timing logs
-#ifdef _3DS
+// host tests have no svcGetSystemTick; a zero clock just mutes timing logs.
+// The Makefile defines __3DS__: this read _3DS until 2026-12-31, so the
+// console ran on the zero clock too, every "ms" in the read-ahead lines
+// was 0 and the lines that wait for time to pass never came
+#ifdef __3DS__
 inline uint64_t ra_ticks(void) { return svcGetSystemTick(); }
 #else
 inline uint64_t ra_ticks(void) { return 0; }

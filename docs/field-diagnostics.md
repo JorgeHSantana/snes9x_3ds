@@ -34,6 +34,7 @@ flipping every frame logged once, a summary of what was dropped).
 | `[perf][sram] …` | per autosave | SRAM write cost (async: `queued copy`) |
 | `[blur] auto -> light/full/off` | on change | Blur Auto tier decisions |
 | `[msu1] …`, `MSU-1 underruns: N` | events / unload | MSU-1 audio health |
+| `[msu1] restore: track N pos N status=HH`, `readahead adopt: pos N (flac) (wait Nms, open Nms)`, `readahead seek to N: Nms`, `readahead first data: N bytes at N, N ms after the notify`, `readahead tick late: N ms since the last one ended, which took N ms`, `audio flow: <state> for N ms, now <state> (track, pos, status, volume)` | a restore; the read-ahead thread taking the track; a decoder seek of 50 ms or more; the first decoded block in the ring; a tick 500 ms late or long; what the channel is fed, once it holds for 500 ms | how long the music takes to come back and where the time went. The line's own timestamp is the log's clock; the `ms` inside are the read-ahead's clock, which read 0 on the console up to nightly 25b7809 (the lines after `first data` never came there). A seek of a second or more on a FLAC means the bisection fell back to reading the track from the start (fixed 2026-12-31: `source/vendor/dr_flac.h`, the journal has the case) |
 
 ## 3. Profile build
 

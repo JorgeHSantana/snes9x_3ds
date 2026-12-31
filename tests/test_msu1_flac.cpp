@@ -1,6 +1,8 @@
 #include "doctest.h"
 #include "msu1.h"
 #include "fixtures.h"
+#define DR_FLAC_NO_OGG
+#include "vendor/dr_flac.h"
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -184,3 +186,49 @@ TEST_CASE("msu1_build_track_path_ext formats <base>-<N><ext>")
     REQUIRE(msu1_build_track_path_ext("/roms/Game", 7, ".flac", out, sizeof(out)));
     CHECK(strcmp(out, "/roms/Game-7.flac") == 0);
 }
+
+// Jorge's console, 2026-12-31: back from a save with the track 69 s in,
+// the music took 30 s to start. His FLACs have no seek table, so dr_flac
+// seeks by bisecting the file, and each probe starts at an arbitrary byte
+// and scans for the next frame. Compressed audio holds byte pairs that look
+// like a frame's sync code; one whose header bits named another sample
+// size ended the scan for good (before the header's own CRC was looked
+// at), the bisection gave up, and the seek fell back to reading the track
+// from its first byte: 7.7 MB at the Old 3DS's pace. Such a header is now
+// skipped like any other false sync.
+TEST_CASE("flac: a false sync code naming another sample size is skipped, not the end of the stream")
+{
+    FILE* in = fopen("fixtures/ramp2000-notag.flac", "rb");
+    REQUIRE(in != nullptr);
+    std::vector<uint8_t> file(64 * 1024);
+    file.resize(fread(file.data(), 1, file.size(), in));
+    fclose(in);
+    REQUIRE(file.size() > 8);
+    REQUIRE(memcmp(file.data(), "fLaC", 4) == 0);
+    // walk the metadata blocks to the first audio frame
+    size_t at = 4;
+    for (;;) {
+        REQUIRE(at + 4 <= file.size());
+        const bool last = (file[at] & 0x80) != 0;
+        const size_t len = ((size_t)file[at + 1] << 16) | ((size_t)file[at + 2] << 8) | file[at + 3];
+        at += 4 + len;
+        if (last) break;
+    }
+    REQUIRE(at < file.size());
+    // sync code, block size 4096 and 44.1 kHz, then channels and a sample
+    // size of 8 bits where the stream says 16, then frame number 0
+    static const uint8_t falseSync[] = { 0xFF, 0xF8, 0xC9, 0x12, 0x00 };
+    std::vector<uint8_t> stream(file.begin(), file.begin() + (long)at);
+    stream.insert(stream.end(), falseSync, falseSync + sizeof(falseSync));
+    stream.insert(stream.end(), file.begin() + (long)at, file.end());
+
+    drflac* fl = drflac_open_memory(stream.data(), stream.size(), nullptr);
+    REQUIRE(fl != nullptr);
+    std::vector<int16_t> pcm(kFrames * 2);
+    const drflac_uint64 got = drflac_read_pcm_frames_s16(fl, kFrames, pcm.data());
+    drflac_close(fl);
+    REQUIRE(got == kFrames);
+    const std::vector<uint8_t> want = expected_ramp(0, kFrames);
+    CHECK(memcmp(pcm.data(), want.data(), want.size()) == 0);
+}
+
